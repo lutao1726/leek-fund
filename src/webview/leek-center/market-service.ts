@@ -71,6 +71,12 @@ export class MarketBridge {
         case 'leaders': value = await this.data.leaders(page, signal, force === true); break;
         case 'universe': value = await this.data.universe(params.scope as StockScope, page, signal, force === true); break;
         case 'changes': value = await this.data.changes(params.direction || 'all', params.type, page, signal, force === true); break;
+        case 'limitUpDates': value = await this.data.limitUpDates(signal, force === true); break;
+        case 'limitUpPool': value = await this.data.limitUpPool(params.tradeDate, signal, force === true); break;
+        case 'limitMetrics': value = await this.data.limitMetrics(params.tradeDate, params.previousDate, signal, force === true); break;
+        case 'limitConcepts': value = await this.data.limitConcepts(params.tradeDate, signal, force === true); break;
+        case 'limitHistory': value = { data: this.data.limitHistory(), fetchedAt: new Date().toISOString(), stale: false }; break;
+        case 'backfillLimitHistory': value = await this.data.backfillLimitHistory(signal); break;
         case 'profile': value = await this.data.profile(params.code, signal, force === true); break;
         case 'follow': case 'addStock': await marketPreferences.change(action, params, signal); this.state(); value = true; break;
         default: throw new Error('不支持的市场数据操作');

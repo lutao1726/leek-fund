@@ -12,6 +12,7 @@ const PresentationSettings = lazy(() => import('@/view/presentation-settings'));
 const SectorBoards = lazy(() => import('@/view/sector-boards'));
 const MarketCloudMap = lazy(() => import('@/view/market-map'));
 const StockChanges = lazy(() => import('@/view/stock-changes'));
+const LimitUp = lazy(() => import('@/view/limit-up'));
 
 const routes: RouteProps[] = [
   { path: '/learning', exact: true, component: Learning },
@@ -20,6 +21,7 @@ const routes: RouteProps[] = [
   { path: ['/sector-boards', '/sector-boards/:bkCode'], exact: true, component: SectorBoards },
   { path: '/market-map', exact: true, component: MarketCloudMap },
   { path: '/stock-changes', exact: true, component: StockChanges },
+  { path: '/limit-up', exact: true, component: LimitUp },
   { path: '/settings', exact: true, component: PresentationSettings },
   { path: '/research', exact: true, component: Research },
   { path: '/portfolio', exact: true, component: Portfolio },

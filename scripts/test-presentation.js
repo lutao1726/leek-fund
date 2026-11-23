@@ -32,6 +32,9 @@ test('sidebar preferences persist through the presentation bridge and reject inv
     '../../shared/presentation': display, '../../shared/utils': { events: bus },
     '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
     '../../shared/xgbAuth': { xuanGuBaoAccountStatus: async () => ({ configured: false }) },
+    '../../shared/jin10Auth': { jin10AccountStatus: async () => ({ configured: false }) },
+    '../../service/jin10Flash': {},
+    '../../output/flash-news/FlashNewsDaemon': {},
   });
   for (const key of sidebarKeys) assert.equal(readPreferences()[key], true);
   registerPresentationBridge({ visible: true, webview: { onDidReceiveMessage: fn => { receive = fn; return { dispose() {} }; }, postMessage: data => sent.push(data) }, onDidDispose() {} }, { stockList: [] });
@@ -51,6 +54,9 @@ test('account bridge returns status only and keeps account writes separate from 
     '../../shared/leekConfig': { LeekFundConfig: { getConfig: (_key, fallback) => fallback, setConfig: () => { throw new Error('must not write display settings'); } } },
     '../../shared/presentation': display, '../../shared/utils': { events: new EventEmitter() },
     '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
+    '../../shared/jin10Auth': { jin10AccountStatus: async () => ({ configured: false }) },
+    '../../service/jin10Flash': {},
+    '../../output/flash-news/FlashNewsDaemon': {},
     '../../shared/xgbAuth': {
       xuanGuBaoAccountStatus: async () => ({ configured }),
       saveXuanGuBaoAccount: async value => { account = value; configured = true; },
@@ -73,10 +79,145 @@ test('account bridge returns status only and keeps account writes separate from 
 test('profit templates preserve zero values and separate currency identity', () => {
   assert.equal(display.renderProfitLabel('${currency} ${profit} / ${todayProfit}', { currency: 'HKD', profit: 0, todayProfit: -10.123, marketValue: 5, cost: 5 }), 'HKD 0.00 / -10.12');
 });
+test('Jin10 saves the token separately from testing the connection and returns only safe status', async () => {
+  const sent = [];
+  const checked = [];
+  const published = [];
+  const secrets = new Map();
+  let receive;
+  const auth = load('src/shared/jin10Auth.ts', {
+    '../globalState': { default: { context: { secrets: {
+      get: async key => secrets.get(key),
+      store: async (key, value) => secrets.set(key, value),
+      delete: async key => secrets.delete(key),
+    } } } },
+  });
+  const { registerPresentationBridge } = load('src/webview/leek-center/presentation-service.ts', {
+    '../../shared/leekConfig': { LeekFundConfig: { getConfig: (_key, fallback) => fallback } },
+    '../../shared/presentation': display,
+    '../../shared/utils': { events: new EventEmitter() },
+    '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
+    '../../shared/xgbAuth': { xuanGuBaoAccountStatus: async () => ({ configured: false }) },
+    '../../shared/jin10Auth': auth,
+    '../../output/flash-news/FlashNewsDaemon': { default: { publishJin10History: items => published.push(...items) } },
+    '../../service/jin10Flash': { listJin10Flash: async token => {
+      checked.push(token);
+      if (checked.length === 1) throw new Error('金十调用 list_flash 失败（MCP -32602）');
+      return [{ id: '123' }];
+    } },
+  });
+  registerPresentationBridge({ visible: true, webview: {
+    onDidReceiveMessage: fn => { receive = fn; return { dispose() {} }; },
+    postMessage: data => sent.push(data),
+  }, onDidDispose() {} }, { stockList: [] });
+  await receive({ command: 'saveJin10Token', data: { token: '  test-only-token  ' } });
+  assert.deepEqual(checked, []);
+  await receive({ command: 'testJin10Connection' });
+  assert.deepEqual(checked, ['test-only-token']);
+  assert.match(sent.at(-1).data.error, /MCP -32602/);
+  assert.equal(await auth.getJin10Token(), 'test-only-token');
+  await receive({ command: 'getPresentationSettings' });
+  assert.equal(sent.at(-1).data.jin10.configured, true);
+  await receive({ command: 'testJin10Connection' });
+  assert.equal(sent.at(-1).data.count, 1);
+  assert.deepEqual(published, [{ id: '123' }]);
+  await receive({ command: 'clearJin10Token' });
+  assert.equal(await auth.getJin10Token(), undefined);
+  assert.equal(sent.at(-2).data.configured, false);
+  assert(!JSON.stringify(sent).includes('test-only-token'));
+});
+
+test('Jin10 history negotiates an MCP session and decodes the list_flash SSE response', async () => {
+  const calls = [];
+  const cleanup = [];
+  const { listJin10Flash } = load('src/service/jin10Flash.ts', {
+    '../shared/presentation': display,
+  }, {
+    AbortSignal,
+    TextDecoder,
+    fetch: async (url, options) => {
+      if (options.method === 'DELETE') {
+        cleanup.push([url, options.headers]);
+        return new Response(null, { status: 204 });
+      }
+      const request = JSON.parse(options.body);
+      calls.push({ url, request, headers: { ...options.headers }, redirect: options.redirect });
+      if (request.method === 'initialize') return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26' } }),
+        { headers: { 'mcp-session-id': 'test-session', 'content-type': 'application/json' } },
+      );
+      if (request.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      const result = { content: [{ type: 'text', text: JSON.stringify({ status: 200, data: { items: [
+        { id: '20261111123456000000', title: '', content: '<b>市场快讯</b>', time: '2026-11-11T12:34:56+08:00' },
+        { id: 'broken', content: '无效数据' },
+      ] } }) }] };
+      const encoder = new TextEncoder();
+      const event = 'id: 1\r\ndata:\r\n\r\nevent: message\r\ndata: ' + JSON.stringify({ jsonrpc: '2.0', id: 2, result }) + '\r\n\r\n';
+      return new Response(new ReadableStream({
+        start(controller) {
+          const bytes = encoder.encode(event);
+          const split = bytes.indexOf(0xe5) + 1;
+          controller.enqueue(bytes.slice(0, split));
+          controller.enqueue(bytes.slice(split));
+          // A server may leave the SSE stream open after sending the response.
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  const items = await listJin10Flash('test-only-token');
+  assert.deepEqual(calls.map(item => item.request.method), ['initialize', 'notifications/initialized', 'tools/call']);
+  assert(calls.every(call => call.url === 'https://mcp.jin10.com/mcp' && call.redirect === 'error'));
+  assert.equal(calls[2].request.params.name, 'list_flash');
+  assert.deepEqual(calls[2].request.params.arguments, {});
+  assert.equal(calls[0].request.params.protocolVersion, '2025-11-25');
+  assert.equal(calls[2].headers.Authorization, 'Bearer test-only-token');
+  assert.equal(calls[2].headers['Mcp-Session-Id'], 'test-session');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].id, '20261111123456000000');
+  assert.equal(items[0].content, '市场快讯');
+  assert.equal(items[0].time, Date.parse('2026-11-11T04:34:56Z'));
+  assert.equal(cleanup.length, 1);
+});
 test('news keeps plain text, a stable vendor ID and a source-defined timestamp', () => {
   const item = display.normalizeNews('<b>重要</b>&amp;消息', { type: 'jin10', time: 123, data: { id: 42, important: 1 } });
   assert.equal(item.text, '重要&消息'); assert.equal(item.id, 'jin10:42'); assert.equal(item.time, 123); assert.equal(item.important, true);
   assert.equal(display.normalizeNews('bad', { type: 'other' }), undefined);
+});
+test('CLS publishes new telegraphs in time order and ignores repeated IDs', async () => {
+  const pending = [];
+  const published = [];
+  const cancelled = [];
+  const fetches = [];
+  const rows = [
+    { id: 32, ctime: 1700000001, content: '<b>电报正文</b>' },
+    { id: 31, ctime: 1700000000, title: '市场快讯', content: '消息内容' },
+    { id: 33, content: '缺少发布时间' },
+  ];
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const { default: ClsFlushService } = load('src/output/flash-news/impl/ClsFlushService.ts', {
+    axios: { default: {
+      CancelToken: { source: () => ({ token: 'test-token', cancel: () => cancelled.push(true) }) },
+      get: async (_url, options) => { fetches.push(options); return { data: { errno: 0, data: { roll_data: rows } } }; },
+    } },
+    '../../../shared/presentation': display,
+    '../../../shared/utils': { formatDateTime: date => date.toISOString() },
+    '../NewsFlushServiceAbstractClass': require('../src/output/flash-news/NewsFlushServiceAbstractClass.ts'),
+  }, {
+    setTimeout: run => { pending.push(run); return run; },
+    clearTimeout: run => pending.splice(pending.indexOf(run), 1),
+  });
+  const service = new ClsFlushService({ print: (content, source) => published.push(display.normalizeNews(content, source)) });
+  await flush();
+  assert.equal(fetches[0].cancelToken, 'test-token');
+  assert.deepEqual(published.map(item => item.id), ['cls:31', 'cls:32']);
+  assert.equal(published[1].time, 1700000001000);
+  assert.match(published[1].text, /电报正文\nhttps:\/\/www\.cls\.cn\/detail\/32/);
+  pending.shift()();
+  await flush();
+  assert.equal(published.length, 2);
+  service.destroy();
+  assert.equal(cancelled.length, 1);
+  assert.equal(pending.length, 0);
 });
 const wecom = { provider: 'wecom', url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private-token' };
 const ding = { provider: 'dingtalk', url: 'https://oapi.dingtalk.com/robot/send?access_token=private-token', secret: 'secret' };

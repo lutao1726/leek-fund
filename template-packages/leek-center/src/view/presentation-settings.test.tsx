@@ -32,7 +32,7 @@ test('loads safe settings with live previews and without saved robot credentials
 
 test('saves the account separately and clears credential fields after success', async () => {
   render(<PresentationSettings />); ready();
-  fireEvent.click(screen.getByRole('tab', { name: '选股宝账号配置' }));
+  fireEvent.click(screen.getByRole('tab', { name: '账号配置' }));
   expect(screen.queryByRole('button', { name: '保存显示设置' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '清除选股宝账号' })).toBeDisabled();
   fireEvent.change(screen.getByLabelText('选股宝手机号'), { target: { value: '13800000000' } });
@@ -52,12 +52,32 @@ test('saves the account separately and clears credential fields after success', 
 
 test('failed account saves clear the password and show an actionable error', () => {
   render(<PresentationSettings />); ready();
-  fireEvent.click(screen.getByRole('tab', { name: '选股宝账号配置' }));
+  fireEvent.click(screen.getByRole('tab', { name: '账号配置' }));
   fireEvent.change(screen.getByLabelText('选股宝密码'), { target: { value: 'test-only-password' } });
   emit('presentationResult', { success: false, command: 'saveXuanGuBaoAccount', error: '账号保存失败' });
   expect(screen.getByLabelText('选股宝密码')).toHaveValue('');
   expect(screen.getAllByText('账号保存失败').length).toBeGreaterThan(0);
 });
+test('saves the Jin10 token and displays connection failures separately', async () => {
+  render(<PresentationSettings />); ready();
+  fireEvent.click(screen.getByRole('tab', { name: '账号配置' }));
+  fireEvent.change(screen.getByLabelText('金十 MCP Token'), { target: { value: 'test-only-token' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存金十 Token' }));
+  await waitFor(() => expect(postMessage).toHaveBeenCalledWith('saveJin10Token', { token: 'test-only-token' }));
+  emit('jin10AccountStatus', { configured: true });
+  emit('presentationResult', { success: true, command: 'saveJin10Token' });
+  expect(screen.getByLabelText('金十 MCP Token')).toHaveValue('');
+  expect(screen.getByRole('button', { name: '更换金十 Token' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '测试金十连接' }));
+  expect(postMessage).toHaveBeenCalledWith('testJin10Connection', {});
+  emit('presentationResult', { success: false, command: 'testJin10Connection', error: '金十调用 list_flash 失败（MCP -32602）' });
+  expect(screen.getByText('金十调用 list_flash 失败（MCP -32602）')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '更换金十 Token' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: '清除金十 Token' }));
+  fireEvent.click(await screen.findByRole('button', { name: '清 除' }));
+  expect(postMessage).toHaveBeenCalledWith('clearJin10Token', {});
+});
+
 test('reorders status symbols and saves the entire form including inactive-tab values', async () => {
   render(<PresentationSettings />); ready();
   fireEvent.click(screen.getByLabelText('hk00700上移'));
@@ -102,4 +122,21 @@ test('opening a sidebar column focuses its view and waits for an enabled setting
   expect(screen.getByRole('button', { name: '打开 Settings（设置）' })).toBeDisabled();
   ready();
   expect(screen.getByRole('button', { name: '打开 Settings（设置）' })).toBeEnabled();
+});
+
+
+test('opens AI settings after Webhook and saves AI fields independently', async () => {
+  render(<PresentationSettings location={{ search: '?tab=ai' }} />); ready();
+  const tabs = screen.getAllByRole('tab');
+  expect(tabs[tabs.length - 2]).toHaveTextContent('Webhook 价格预警');
+  expect(tabs[tabs.length - 1]).toHaveTextContent('AI 配置');
+  expect(tabs[tabs.length - 1]).toHaveAttribute('aria-selected', 'true');
+  expect(postMessage).toHaveBeenCalledWith('getAiConfig');
+  expect(screen.queryByRole('button', { name: '保存显示设置' })).not.toBeInTheDocument();
+  emit('aiConfig', { apiKey: 'test-only-key', baseUrl: 'https://example.invalid/v1', model: 'example-model', aiStockHistoryRange: '6m' });
+  expect(screen.getByLabelText('API Key')).toHaveValue('test-only-key');
+  expect(screen.getByText('6个月')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /^保\s*存$/ }));
+  await waitFor(() => expect(postMessage).toHaveBeenCalledWith('updateAiConfig', { apiKey: 'test-only-key', baseUrl: 'https://example.invalid/v1', model: 'example-model', aiStockHistoryRange: '6m' }));
+  expect(postMessage).not.toHaveBeenCalledWith('savePresentationSettings', expect.anything());
 });

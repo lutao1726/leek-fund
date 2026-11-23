@@ -1,5 +1,5 @@
 export type BoardKind = 'industry' | 'concept';
-export type StockScope = 'all' | 'star' | 'chinext';
+export type StockScope = 'all' | 'star' | 'chinext' | 'beijing';
 export interface MarketStock {
   code: string; name: string; price?: number; percent?: number; turnover?: number;
   marketCap?: number; netInflow?: number; turnoverRate?: number; quoteTime?: string;
@@ -9,7 +9,9 @@ export interface SectorBoard {
   turnoverRate?: number; marketCap?: number; netInflow?: number; speed?: number;
   rising?: number; falling?: number; leader?: string; quoteTime?: string;
 }
-export interface MarketPage<T> { items: T[]; total: number; page: number; pageSize: number; partial?: boolean }
+export interface MarketPage<T> {
+  items: T[]; total: number; page: number; pageSize: number; partial?: boolean; availableTotal?: number;
+}
 export interface MarketResult<T> { data: T; fetchedAt: string; asOf?: string; stale: boolean; error?: string }
 export interface BoardOverview { industry: SectorBoard[]; concept: SectorBoard[]; errors: string[]; partial: boolean }
 export interface StockProfile {

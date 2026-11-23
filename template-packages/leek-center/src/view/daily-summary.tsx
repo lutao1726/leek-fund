@@ -10,6 +10,8 @@ const gain = (value?: number, suffix = '') => <span className={value === undefin
 const timestamp = (value?: string | number) => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '未提供';
 const turnover = (value?: number) => value === undefined ? '—' : value >= 1e8 ? `${(value / 1e8).toFixed(2)}亿` : value >= 1e4 ? `${(value / 1e4).toFixed(2)}万` : money(value);
 
+const newsSourceLabels = { xgb: '选股宝', jin10: '金十', cls: '财联社' };
+
 export default function DailySummary() {
   const history = useHistory();
   const [snapshot, setSnapshot] = useState<DailySummarySnapshot>();
@@ -82,7 +84,7 @@ export default function DailySummary() {
       <Card title="相关快讯" extra={<Typography.Text type="secondary">缓存接收于 {timestamp(snapshot.news.updatedAt)}</Typography.Text>} style={{ marginBottom: 20 }}>
         <Space wrap style={{ marginBottom: 16 }}><Select aria-label="快讯时间范围" value={newsScope} onChange={setNewsScope} style={{ width: 150 }} options={[{ value: 'today', label: '今日发布' }, { value: 'recent', label: '最近3个自然日' }, { value: 'all', label: '全部缓存' }]} /><Checkbox checked={heldNews} onChange={event => setHeldNews(event.target.checked)}>仅关联持仓</Checkbox><Typography.Text type="secondary">最近 {snapshot.news.cached} 条缓存中关联 {snapshot.news.matched} 条 · 关键词匹配，需核实原文</Typography.Text></Space>
         <List dataSource={news} pagination={news.length > 10 ? { pageSize: 10 } : false} locale={{ emptyText: <Empty description={snapshot.news.cached ? '当前范围没有匹配快讯，可切换时间范围或查看新闻快讯' : '暂无共享快讯缓存，等待现有数据源推送'} /> }} renderItem={item => <List.Item style={{ display: 'block' }}>
-          <Space wrap><Tag>{item.source === 'xgb' ? '选股宝' : '金十'}</Tag><Typography.Text type="secondary">发布于 {timestamp(item.time)}{item.date && item.date !== snapshot.date ? ' · 历史快讯' : ''}</Typography.Text></Space>
+          <Space wrap><Tag>{newsSourceLabels[item.source]}</Tag><Typography.Text type="secondary">发布于 {timestamp(item.time)}{item.date && item.date !== snapshot.date ? ' · 历史快讯' : ''}</Typography.Text></Space>
           <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginTop: 8 }} ellipsis={{ rows: 4, expandable: true }}>{item.text}</Typography.Paragraph>
           <Space wrap>{item.matches.map(match => <Tag key={match.code} color={match.held ? 'blue' : undefined}>{match.name} · {match.reason}{match.held ? ' · 持仓' : ''}</Tag>)}</Space>
         </List.Item>} />

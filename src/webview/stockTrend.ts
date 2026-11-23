@@ -1,10 +1,13 @@
 import { startProxyServer } from './proxyService/proxyService';
-import { ViewColumn } from 'vscode';
+import { randomBytes } from 'crypto';
+import { ViewColumn, WebviewPanel } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import stockTrendPic from './stockTrendPic';
 import globalState from '../globalState';
 import { getEastMoneyHost } from './proxyService/proxyConfig';
 import { installBossMode } from './bossMode';
+
+const pictureActions = new WeakMap<WebviewPanel, { id: string; open: () => void }>();
 
 async function stockTrend(code: string, name: string, stockCode: string) {
   if (['0dji', '0ixic', '0inx'].includes(code)) {
@@ -15,6 +18,7 @@ async function stockTrend(code: string, name: string, stockCode: string) {
   }
   await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
   stockCode = stockCode.toLowerCase();
+  const pictureStockCode = stockCode;
   let market = '1';
   if (stockCode.indexOf('hk') === 0) {
     market = '116';
@@ -55,32 +59,90 @@ async function stockTrend(code: string, name: string, stockCode: string) {
     enableScripts: true,
   });
 
-  panel.webview.html = panel.webview.html = `
+  if (!pictureActions.has(panel)) {
+    const listener = panel.webview.onDidReceiveMessage(message => {
+      const action = pictureActions.get(panel);
+      if (message?.command === 'stockTrendPicture' && action && message.id === action.id) {
+        action.open();
+      }
+    });
+    panel.onDidDispose(() => listener.dispose());
+  }
+  const pictureId = randomBytes(16).toString('hex');
+  // The existing image view supports domestic futures only.
+  const hasPicture = !pictureStockCode.startsWith('hf_');
+  pictureActions.set(panel, {
+    id: pictureId,
+    open: () => {
+      if (hasPicture) stockTrendPic(code, name, pictureStockCode);
+    },
+  });
+
+  panel.webview.html = `
   <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>股票走势</title>
     <style>
-    html.vscode-dark, body.vscode-dark, html.vscode-high-contrast, body.vscode-high-contrast {
+    .vscode-dark #stock-chart, .vscode-high-contrast #stock-chart {
       filter: invert(100%) hue-rotate(180deg);
     }
+    .chart-actions {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 8px;
+      min-height: 32px;
+      padding: 0 0 6px 116px;
+      background: var(--vscode-editor-background);
+    }
+    .chart-actions span { color: var(--vscode-descriptionForeground); }
+    .chart-actions button {
+      padding: 4px 10px;
+      border: 1px solid var(--vscode-button-border, transparent);
+      border-radius: 3px;
+      background: var(--vscode-button-secondaryBackground);
+      color: var(--vscode-button-secondaryForeground);
+      cursor: pointer;
+    }
+    .chart-actions button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    .chart-actions button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
     </style>
   </head>
   <body>
-    <div  style="min-width: 1320px; overflow-x:auto">
+    <div class="chart-actions">
+      <span>图表迟迟未显示？</span>
+      <button id="retry-chart" type="button">重试</button>
+      ${hasPicture ? '<button id="open-chart-picture" type="button">图片版</button>' : ''}
+    </div>
+    <div style="overflow-x:auto">
       <iframe
+      id="stock-chart"
+      title="实时走势图"
       src="${url}"
       frameborder="0"
-      style="width: 100%; height: 900px"
+      style="width: 100%; min-width: 1320px; height: 900px"
     ></iframe>
     </div>
   </body>
 </html>
 
   `;
-  installBossMode(panel);
+  installBossMode(panel, `
+    document.getElementById('retry-chart').addEventListener('click', () => {
+      const chart = document.getElementById('stock-chart');
+      chart.replaceWith(chart.cloneNode());
+    });
+    document.getElementById('open-chart-picture')?.addEventListener('click', () => {
+      api.postMessage({ command: 'stockTrendPicture', id: ${JSON.stringify(pictureId)} });
+    });
+  `);
 }
 
 export default stockTrend;

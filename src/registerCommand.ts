@@ -42,7 +42,6 @@ import stockWindVane from './webview/stockWindVane';
 import { StatusBar } from './statusbar/statusBar';
 import { binanceQuotes } from './explorer/binanceQuotes';
 import binanceTrend from './webview/binanceTrend';
-import { AiConfigView } from './webview/ai-config';
 import { stockGroups } from './service/stockGroups';
 
 export function registerViewEvent(
@@ -879,7 +878,7 @@ export function registerViewEvent(
   // AI 配置管理
   context.subscriptions.push(
     commands.registerCommand('leek-fund.openAiConfig', () => {
-      AiConfigView.getInstance().show();
+      leekCenterView(stockService, '/settings?tab=ai');
     })
   );
 }

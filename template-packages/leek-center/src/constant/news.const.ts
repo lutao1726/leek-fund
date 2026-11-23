@@ -39,4 +39,9 @@ export const NewsTreeData = [
       },
     ],
   },
+  {
+    title: '财联社',
+    key: 'cls',
+    children: [{ title: '电报', key: 'cls:telegraph' }],
+  },
 ];

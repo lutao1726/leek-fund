@@ -53,3 +53,16 @@ test('retains partial reports and offers retry and Markdown export', () => {
   fireEvent.click(screen.getByRole('button', { name: '按最新数据重新分析' }));
   expect(postMessage).toHaveBeenCalledWith('retryResearch', { id: 'job1' });
 });
+
+test('sends the exact source condition and displays linked watch results', () => {
+  mount();
+  emit('researchState', { jobs: [summary] });
+  emit('researchDetail', { ...summary, stocks: [{ code: 'sh600519', name: '测试股票', report }] });
+  fireEvent.click(screen.getAllByRole('button', { name: '加入观察' })[0]);
+  expect(postMessage).toHaveBeenCalledWith('addResearchWatch', { id: 'job1', code: 'sh600519', section: 'conditions', index: 0 });
+  emit('researchWatches', [{ id: 'watch1', jobId: 'job1', code: 'sh600519', name: '测试股票', condition: report.conditions[0],
+    threshold: 100, mode: 'close', direction: 'up', match: { price: 102, tradeDate: '2026-11-11' } }]);
+  fireEvent.click(screen.getByRole('button', { name: /研究条件观察/ }));
+  expect(screen.getByText('已触发')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '原报告' })).toBeEnabled();
+});

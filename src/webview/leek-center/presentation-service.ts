@@ -5,6 +5,9 @@ import { DISPLAY_DEFAULTS, DisplayPreferences, validatePreferences } from '../..
 import { events } from '../../shared/utils';
 import { webhook } from '../../service/webhook';
 import { clearXuanGuBaoAccount, saveXuanGuBaoAccount, xuanGuBaoAccountStatus } from '../../shared/xgbAuth';
+import { clearJin10Token, getJin10Token, jin10AccountStatus, readJin10Token, saveJin10Token } from '../../shared/jin10Auth';
+import { listJin10Flash } from '../../service/jin10Flash';
+import FlashNewsDaemon from '../../output/flash-news/FlashNewsDaemon';
 
 export function readPreferences(): DisplayPreferences {
   const result = { ...DISPLAY_DEFAULTS };
@@ -19,14 +22,41 @@ export function readPreferences(): DisplayPreferences {
 export function registerPresentationBridge(panel: WebviewPanel, stocks: StockService) {
   let disposed = false;
   const send = async () => {
-    const hooks = await webhook.status();
-    const xuanGuBao = await xuanGuBaoAccountStatus();
+    const [hooks, xuanGuBao, jin10] = await Promise.all([webhook.status(), xuanGuBaoAccountStatus(), jin10AccountStatus()]);
     if (disposed || !panel.visible) return;
-    panel.webview.postMessage({ command: 'presentationSettings', data: { settings: readPreferences(), webhook: hooks, xuanGuBao,
+    panel.webview.postMessage({ command: 'presentationSettings', data: { settings: readPreferences(), webhook: hooks, xuanGuBao, jin10,
       stocks: Array.from(new Set<string>([...LeekFundConfig.getConfig('leek-fund.stocks', []), ...LeekFundConfig.getConfig('leek-fund.binance', []), ...LeekFundConfig.getConfig('leek-fund.statusBarStock', [])])).map((code: string) => ({ code, name: stocks.stockList.find(item => item.info.code === code)?.info.name || code })) } });
   };
   const listener = panel.webview.onDidReceiveMessage(async message => {
     if (message.command === 'getPresentationSettings') { await send(); return; }
+    if (message.command === 'saveJin10Token' || message.command === 'clearJin10Token') {
+      try {
+        if (message.command === 'saveJin10Token') {
+          const token = readJin10Token(message.data?.token);
+          await saveJin10Token(token);
+        } else {
+          await clearJin10Token();
+        }
+        panel.webview.postMessage({ command: 'jin10AccountStatus', data: await jin10AccountStatus() });
+        panel.webview.postMessage({ command: 'presentationResult', data: { success: true, command: message.command } });
+      } catch (error) {
+        panel.webview.postMessage({ command: 'presentationResult', data: { success: false, command: message.command, error: (error as Error).message } });
+      }
+      return;
+    }
+    if (message.command === 'testJin10Connection') {
+      try {
+        const token = await getJin10Token();
+        if (!token) throw new Error('请先保存金十 MCP Token');
+        const items = await listJin10Flash(token);
+        if (token !== await getJin10Token()) throw new Error('金十 Token 已变更，请重新测试');
+        FlashNewsDaemon.publishJin10History(items);
+        panel.webview.postMessage({ command: 'presentationResult', data: { success: true, command: message.command, count: items.length } });
+      } catch (error) {
+        panel.webview.postMessage({ command: 'presentationResult', data: { success: false, command: message.command, error: (error as Error).message } });
+      }
+      return;
+    }
     if (['saveXuanGuBaoAccount', 'clearXuanGuBaoAccount'].includes(message.command)) {
       try {
         if (message.command === 'saveXuanGuBaoAccount') await saveXuanGuBaoAccount(message.data);

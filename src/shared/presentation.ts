@@ -74,14 +74,23 @@ export function plainText(value: unknown): string {
   return String(value ?? '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').trim();
 }
 
-export interface NewsEntry { id: string; source: 'jin10' | 'xgb'; text: string; time: number; important: boolean }
+export const NEWS_SOURCE_LABELS = { jin10: '金十', xgb: '选股宝', cls: '财联社' } as const;
+export type NewsSource = keyof typeof NEWS_SOURCE_LABELS;
+
+export function isNewsSource(value: unknown): value is NewsSource {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(NEWS_SOURCE_LABELS, value);
+}
+
+export interface NewsEntry { id: string; source: NewsSource; text: string; time: number; important: boolean }
 export function normalizeNews(content: string, source: any): NewsEntry | undefined {
-  if (!['jin10', 'xgb'].includes(source?.type)) return undefined;
+  const type = source?.type;
+  if (!isNewsSource(type)) return undefined;
   const raw = source.data || {};
   const text = plainText(content).slice(0, 12000);
   if (!text) return undefined;
-  return { id: `${source.type}:${raw.id ?? text}`, source: source.type, text,
-    time: Number.isFinite(source.time) ? source.time : 0, important: source.type === 'jin10' ? Number(raw.important) === 1 : Number(raw.level) > 0 };
+  const important = type === 'jin10' ? Number(raw.important) === 1 : type === 'xgb' && Number(raw.level) > 0;
+  return { id: `${type}:${raw.id ?? text}`, source: type, text,
+    time: Number.isFinite(source.time) ? source.time : 0, important };
 }
 
 export function renderProfitLabel(template: string, data: { currency: string; profit: number; todayProfit: number; marketValue: number; cost: number }): string {

@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Switch, useLocation } from 'react-router-dom';
 import SectorBoards from './sector-boards';
 import MarketCloudMap from './market-map';
 import StockChanges from './stock-changes';
+import LimitUp from './limit-up';
 import { useMarketActions, useMarketQuery, useMarketState } from '@/services/market';
 
 jest.mock('@/services/market', () => ({ useMarketActions: jest.fn(), useMarketQuery: jest.fn(), useMarketState: jest.fn() }));
@@ -64,4 +65,49 @@ test('anomaly direction filtering preserves unknown dates and exposes company/co
   expect(screen.getByText('公开企业简介')).toBeInTheDocument();
   fireEvent.click(screen.getByText('酿酒概念'));
   expect(screen.getByTestId('location')).toHaveTextContent('/sector-boards?kind=concept&kw=');
+});
+
+test('limit-up page displays the ladder, calculates promotions and applies ST filtering to both dates', () => {
+  (useMarketQuery as jest.Mock).mockImplementation((action, params) => {
+    if (action === 'limitUpDates') return snapshot(['2026-11-09', '2026-11-06']);
+    if (action === 'limitUpPool') {
+      const streak = params.tradeDate === '2026-11-09' ? 2 : 1;
+      return snapshot({ tradeDate: params.tradeDate, partial: false, items: [
+        { code: 'sz000001', name: '测试甲', streak, isST: false },
+        { code: 'sz000002', name: '*ST测试乙', streak, isST: true },
+      ] });
+    }
+    return { loading: false, error: '', refresh };
+  });
+  render(<MemoryRouter><LimitUp /></MemoryRouter>);
+  expect(screen.getByText('连板梯队')).toBeInTheDocument();
+  expect(screen.getByText('1/1')).toBeInTheDocument();
+  expect(screen.queryByText('*ST测试乙')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('checkbox', { name: '显示 ST' }));
+  expect(screen.getByText('*ST测试乙')).toBeInTheDocument();
+  expect(screen.getByText('2/2')).toBeInTheDocument();
+});
+
+test('short-term review shows saved history, feedback coverage, and topic filtering', () => {
+  const breadth = { limitUp: 2, highest: 2, broken: 1, limitDown: 0, breakRate: 100 / 3,
+    feedback: { all: { quoted: 1, total: 2, mean: 3 }, consecutive: { quoted: 1, total: 1, mean: 3 } } };
+  const day = { tradeDate: '2026-11-09', capturedAt: '2026-11-09T07:10:00Z', closed: true,
+    issues: [], excludingST: breadth, includingST: breadth };
+  (useMarketQuery as jest.Mock).mockImplementation((action, params) => {
+    if (action === 'limitUpDates') return snapshot(['2026-11-09', '2026-11-06']);
+    if (action === 'limitHistory') return snapshot([day]);
+    if (action === 'limitMetrics') return snapshot(day);
+    if (action === 'limitUpPool') return snapshot({ tradeDate: params.tradeDate, partial: false, items: [
+      { code: 'sz000001', name: '股票甲', streak: 2, isST: false, industry: '银行' },
+      { code: 'sz000002', name: '股票乙', streak: 1, isST: false, industry: '通信' },
+    ] });
+    return { loading: false, error: '', refresh };
+  });
+  render(<MemoryRouter><LimitUp /></MemoryRouter>);
+  expect(screen.getByRole('list', { name: '涨停家数历史走势' })).toHaveTextContent('11-09');
+  expect(screen.getByText('33.3%')).toBeInTheDocument();
+  expect(screen.getByText('报价覆盖 1/2')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '银行' }));
+  expect(screen.getByRole('button', { name: '股票甲' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '股票乙' })).not.toBeInTheDocument();
 });

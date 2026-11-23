@@ -1,7 +1,9 @@
 import Jin10FlushService from './impl/Jin10FlushService';
 import XuanGuBaoFlushService from './impl/XuanGuBaoFLushServices';
+import ClsFlushService from './impl/ClsFlushService';
 import { EventEmitter } from 'events';
 import type { SummaryNewsInput } from '../../shared/dailySummary';
+import type { Jin10Flash } from '../../service/jin10Flash';
 import NewsFlushServiceAbstractClass, {
   FlashNewsServerInterface,
 } from './NewsFlushServiceAbstractClass';
@@ -30,6 +32,12 @@ export default class FlashNewsDaemon {
   static onNews(listener: () => void): () => void {
     newsUpdates.on('change', listener);
     return () => newsUpdates.off('change', listener);
+  }
+
+  static publishJin10History(entries: Jin10Flash[]) {
+    for (const service of instance?.flushServices ?? []) {
+      if (service instanceof Jin10FlushService) service.publishHistory(entries);
+    }
   }
 
   static KillAllServer() {
@@ -65,6 +73,7 @@ export default class FlashNewsDaemon {
     // 暂时不要金十快讯，金十更适合期货。
     this.flushServices.add(new Jin10FlushService(this));
     this.flushServices.add(new XuanGuBaoFlushService(this));
+    this.flushServices.add(new ClsFlushService(this));
     this.isDestroy = false;
   }
 

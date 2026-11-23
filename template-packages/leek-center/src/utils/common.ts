@@ -28,7 +28,9 @@ function getVscode() {
 getVscode();
 
 export function postMessage(command: string, data: any = {}) {
-  if (command !== 'saveWebhook') console.log('post command: ', command, data);
+  if (!['saveWebhook', 'saveXuanGuBaoAccount', 'saveJin10Token'].includes(command)) {
+    console.log('post command: ', command, data);
+  }
   getVscode()?.postMessage({
     command,
     data,

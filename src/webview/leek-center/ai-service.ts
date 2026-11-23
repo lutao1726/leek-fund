@@ -1,6 +1,7 @@
 import { Webview, workspace, window } from 'vscode';
 import OpenAI from 'openai';
 import axios from 'axios';
+import { parseAiKeys, requestWithAiKeys } from '../../shared/aiKeys';
 import { fetchJYGNewsByCode } from '../jiuyangongshe-news';
 import { FlashNewsService } from './flash-news-service';
 
@@ -35,16 +36,20 @@ export class AiService {
     };
     this.webview.postMessage({
       command: 'aiConfig',
-      data: aiConfig
+      data: { ...aiConfig, aiStockHistoryRange: config.get('leek-fund.aiStockHistoryRange', '3m') }
     });
   }
 
   private updateAiConfig(data: any) {
     const config = workspace.getConfiguration();
-    config.update('leek-fund.aiConfig', data, true).then(() => {
-      this.webview.postMessage({
-        command: 'saveSuccess'
-      });
+    const { aiStockHistoryRange, ...aiConfig } = data;
+    Promise.all([
+      config.update('leek-fund.aiConfig', aiConfig, true),
+      ...(aiStockHistoryRange === undefined ? [] : [config.update('leek-fund.aiStockHistoryRange', aiStockHistoryRange, true)]),
+    ]).then(() => {
+      this.webview.postMessage({ command: 'saveSuccess' });
+    }, () => {
+      this.webview.postMessage({ command: 'saveAiConfigError', data: 'AI 配置保存失败，请重试' });
     });
   }
 
@@ -88,16 +93,16 @@ export class AiService {
       const config = workspace.getConfiguration();
       const aiConfig: any = config.get('leek-fund.aiConfig');
       
-      if(!aiConfig?.apiKey || !aiConfig?.baseUrl || !aiConfig?.model) {
+      const keys = parseAiKeys(aiConfig?.apiKey);
+      if (!keys.length || !aiConfig?.baseUrl || !aiConfig?.model) {
         return "AI配置不完整,请检查配置";
       }
 
-      const openai = new OpenAI({
-        apiKey: aiConfig.apiKey, 
+      const completion = await requestWithAiKeys(keys, apiKey => new OpenAI({
+        apiKey,
         baseURL: aiConfig.baseUrl,
-      });
-
-      const completion = await openai.chat.completions.create({
+        maxRetries: 0,
+      }).chat.completions.create({
         model: aiConfig.model,
         messages: [
           { 
@@ -108,11 +113,11 @@ export class AiService {
         ],
         max_tokens: 4000,
         temperature: 0.7,
-      });
+      }));
       
       return completion.choices[0]?.message?.content || "抱歉，我没有收到回复";
     } catch (error) {
-      console.error('AI请求失败:', error);
+      console.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
       return "抱歉，AI服务暂时不可用，请稍后再试";
     }
   }

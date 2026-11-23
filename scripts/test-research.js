@@ -58,6 +58,58 @@ test('structured output accepts JSON fences and rejects incomplete reports', () 
   assert.deepEqual(parseResearchBody('```json\n' + JSON.stringify(body) + '\n```'), body);
   for (const value of ['模型不可用', '{}', JSON.stringify({ ...body, counter: [] }), JSON.stringify({ ...body, support: [''] }), JSON.stringify({ ...body, invalidation: [123] })]) assert.throws(() => parseResearchBody(value));
 });
+
+test('research watch ignores stale quotes, persists matches once, and opens the source report', async () => {
+  const realNow = Date.now;
+  const base = Date.parse('2026-11-11T02:00:00Z');
+  let now = base;
+  let quote = { price: 9, time: now };
+  const rule = { id: 'watch1', jobId: 'job1', code: 'sh600519', name: '样本', condition: '观察价格',
+    mode: 'cross', direction: 'up', threshold: 10, createdAt: base - 60000 };
+  let saved = [rule];
+  let enabled = true;
+  const notifications = [];
+  const commands = [];
+  const { researchWatch } = load('src/service/researchWatch.ts', {
+    vscode: {
+      window: { showWarningMessage: async () => '查看原报告' },
+      commands: { executeCommand: async (...args) => commands.push(args) },
+    },
+    '../shared/leekConfig': { LeekFundConfig: { getConfig: () => enabled } },
+    './marketData': { marketData: { conditionQuotes: async () => new Map([[rule.code, quote]]) } },
+    './research': { research: {} },
+    './webhook': { webhook: { notify: async (...args) => notifications.push(args) } },
+  });
+  try {
+    Date.now = () => now;
+    researchWatch.initialize({ globalState: { get: () => saved, update: async (_, rows) => { saved = rows; } } });
+    await until(() => !researchWatch.request);
+    now += 60000;
+    quote = { price: 11, time: now - 5 * 60000 };
+    await researchWatch.evaluate();
+    assert.equal(saved[0].match, undefined);
+    quote = { price: 11, time: now };
+    enabled = false;
+    await researchWatch.evaluate();
+    assert.equal(saved[0].match, undefined);
+    enabled = true;
+    await researchWatch.evaluate();
+    assert.equal(saved[0].match, undefined);
+    now += 60000;
+    quote = { price: 9, time: now };
+    await researchWatch.evaluate();
+    now += 60000;
+    quote = { price: 10, time: now };
+    await researchWatch.evaluate();
+    await researchWatch.evaluate();
+    assert.deepEqual(saved[0].match, { price: 10, time: now, tradeDate: '2026-11-11' });
+    assert.equal(notifications.length, 1);
+    assert.deepEqual(commands, [['leek-fund.openResearch', 'job1']]);
+  } finally {
+    Date.now = realNow;
+    researchWatch.dispose();
+  }
+});
 test('currency exposure excludes sold positions and never combines currencies', () => {
   const result = calculateExposure([position(), position({ code: 'sz000001' }), position({ code: 'hk00700' }), position({ code: 'usr_aapl', isSellOut: true })], [
     { code: 'sh600519', name: '一', price: 100, industry: '消费' }, { code: 'sz000001', name: '二', price: 300, industry: '金融' }, { code: 'hk00700', name: '三', price: 500 },

@@ -54,7 +54,7 @@ export function registerAgentBridge(webview: Webview, owner: { visible: boolean;
         case 'agentDelete': if (selected) agent.remove(selected); selected = agent.state().sessions[0]?.id; break;
         case 'agentModels': await agent.refreshModels(); break;
         case 'agentSkills': await agent.reloadSkills(); break;
-        case 'agentConfig': await import('vscode').then(vscode => vscode.commands.executeCommand('workbench.action.openSettings', 'leek-fund.aiConfig')); return;
+        case 'agentConfig': await import('vscode').then(vscode => vscode.commands.executeCommand('leek-fund.openAiConfig')); return;
         case 'agentExport': {
           const session = agent.state(selected).selected; if (!session) throw new Error('没有可导出的会话');
           const uri = await window.showSaveDialog({ filters: { Markdown: ['md'] }, saveLabel: '导出 LeekAgent 会话' });

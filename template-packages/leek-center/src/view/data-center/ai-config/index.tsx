@@ -3,14 +3,11 @@ import { Card, Form, Input, Button, message, Select } from 'antd';
 import { postMessage } from '@/utils/common';
 import './style.less';
 
-const AIConfig: React.FC = () => {
+const AIConfig: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    // Load config
-    postMessage('getAiConfig');
-
     const handleMessage = (event: MessageEvent) => {
       const msg = event.data;
       if (msg.command === 'aiConfig' && msg.data) {
@@ -21,6 +18,10 @@ const AIConfig: React.FC = () => {
           aiStockHistoryRange: msg.data.aiStockHistoryRange || '3m',
         });
       }
+      if (msg.command === 'saveAiConfigError') {
+        message.error(msg.data || 'AI 配置保存失败');
+        setLoading(false);
+      }
       if (msg.command === 'saveSuccess') {
         message.success('保存成功');
         setLoading(false);
@@ -28,6 +29,7 @@ const AIConfig: React.FC = () => {
     };
 
     window.addEventListener('message', handleMessage);
+    postMessage('getAiConfig');
     return () => window.removeEventListener('message', handleMessage);
   }, [form]);
 
@@ -41,7 +43,7 @@ const AIConfig: React.FC = () => {
   };
 
   return (
-    <div className="ai-config-page">
+    <div className={`ai-config-page${embedded ? ' ai-config-embedded' : ''}`}>
       <Card title="AI 配置管理" className="config-card">
         <div className="desc">配置你的大模型访问参数（保存在 VS Code 用户设置中）。</div>
         <Form
@@ -52,10 +54,10 @@ const AIConfig: React.FC = () => {
           <Form.Item
             label="API Key"
             name="apiKey"
-            rules={[{ required: true, message: '请输入 API Key' }]}
-            extra="示例：sk-xxx 或其他厂商密钥"
+            rules={[{ required: true, pattern: /[^,\s]/, message: '请输入至少一个 API Key' }]}
+            extra="多个 Key 用英文逗号分隔，例如 key1,key2,key3。每次随机选用一个，失败后最多换 Key 重试 3 次。"
           >
-            <Input.Password placeholder="请输入 API Key" />
+            <Input.Password placeholder="key1,key2,key3" />
           </Form.Item>
 
           <Form.Item

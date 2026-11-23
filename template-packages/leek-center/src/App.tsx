@@ -15,7 +15,7 @@ function App() {
     const navigate = (event: MessageEvent) => {
       if (event.data?.command !== 'navigate') return;
       const { route, code } = event.data.data;
-      if (typeof route !== 'string' || !['/learning', '/agent', '/my-stocks', '/portfolio', '/research', '/daily-summary', '/settings', '/market-map', '/stock-changes', '/sector-boards'].includes('/' + route.split('?')[0].split('/')[1])) return;
+      if (typeof route !== 'string' || !['/learning', '/agent', '/my-stocks', '/portfolio', '/research', '/daily-summary', '/settings', '/market-map', '/stock-changes', '/sector-boards', '/limit-up'].includes('/' + route.split('?')[0].split('/')[1])) return;
       if (code) {
         const selected = state.stock.stocks.find(item => item.info.code === code);
         if (selected) state.stock.setStockPanelInfo(selected);

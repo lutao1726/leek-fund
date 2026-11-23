@@ -1,5 +1,8 @@
 import WebSocket = require('ws');
+import type { Disposable } from 'vscode';
 import globalState from '../../../globalState';
+import { getJin10Token, JIN10_TOKEN_KEY } from '../../../shared/jin10Auth';
+import { Jin10Flash, listJin10Flash } from '../../../service/jin10Flash';
 import FlashNewsDaemon from '../FlashNewsDaemon';
 import NewsFlushServiceAbstractClass from '../NewsFlushServiceAbstractClass';
 
@@ -11,8 +14,14 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
   private idIndexs: string[] = [];
+  private historyRequest?: AbortController;
+  private readonly tokenChanges: Disposable;
   constructor(readonly daemon: FlashNewsDaemon) {
     super(daemon);
+    this.tokenChanges = globalState.context.secrets.onDidChange(event => {
+      if (event.key === JIN10_TOKEN_KEY) void this.loadHistory();
+    });
+    void this.loadHistory();
     try {
       this.init();
     } catch (err) {
@@ -21,6 +30,43 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   }
   init() {
     this.openSocket();
+  }
+
+  private async loadHistory() {
+    this.historyRequest?.abort();
+    const request = new AbortController();
+    this.historyRequest = request;
+    try {
+      const token = await getJin10Token();
+      if (!token || request.signal.aborted) return;
+      const entries = await listJin10Flash(token, request.signal);
+      if (request.signal.aborted) return;
+      this.publishHistory(entries);
+    } catch {
+      if (!request.signal.aborted) console.warn('金十快讯记录加载失败，请检查网络及账号配置。');
+    } finally {
+      if (this.historyRequest === request) this.historyRequest = undefined;
+    }
+  }
+
+  publishHistory(entries: Jin10Flash[]) {
+    for (const entry of [...entries].sort((left, right) => left.time - right.time)) {
+      if (!this.rememberId(entry.id)) continue;
+      const url = `https://flash.jin10.com/detail/${entry.id}`;
+      const text = entry.content.startsWith(entry.title) ? entry.content : [entry.title, entry.content].filter(Boolean).join('\n');
+      this.print([text, url, '[金十快讯]'].join('\n'), {
+        type: 'jin10',
+        time: entry.time,
+        data: { id: entry.id, important: Number(entry.important), history: { ...entry, url } },
+      });
+    }
+  }
+
+  private rememberId(id: string) {
+    if (this.idIndexs.includes(id)) return false;
+    this.idIndexs.push(id);
+    if (this.idIndexs.length > 2000) this.idIndexs.splice(0, this.idIndexs.length - 2000);
+    return true;
   }
   openSocket() {
     if (this.isDone) return;
@@ -62,6 +108,8 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   destroy() {
     console.log('销毁 金十 快讯服务');
     this.isDone = true;
+    this.tokenChanges.dispose();
+    this.historyRequest?.abort();
     this.heartbeatTimer && clearInterval(this.heartbeatTimer);
     this.reconnectTimer && clearTimeout(this.reconnectTimer);
     this.ws?.close();
@@ -90,14 +138,12 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
       console.log('金十快讯: ', data);
       const { type, time, id, action, channel } = data;
       if (
-        ~this.idIndexs.indexOf(id) ||
         action !== 1 ||
         !(channel.includes(1) || channel.includes(5)) ||
-        this.isAD(data.data.content)
+        this.isAD(data.data.content) ||
+        !this.rememberId(String(id))
       )
         return;
-      this.idIndexs.push(id);
-      if (this.idIndexs.length > 2000) this.idIndexs.splice(0, this.idIndexs.length - 2000);
       // console.log('data: ', data);
       // if (!important) return; // 去掉判断显示更多的内容
 

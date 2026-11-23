@@ -3,6 +3,7 @@ const assert = require('assert').strict, fs = require('fs'), path = require('pat
 require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename }).outputText, filename);
 function load(file, mocks = {}) { const filename = path.resolve(__dirname, '..', file), mod = new Module(filename, module); mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename)); const original = mod.require.bind(mod); mod.require = name => Object.hasOwn(mocks, name) ? mocks[name] : original(name); mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: filename }).outputText, filename); return mod.exports; }
 const { BUILTIN_SKILLS, parseAgentPrompt, parseAgentSkill } = require('../src/shared/agent.ts');
+const { parseAiKeys, requestWithAiKeys } = require('../src/shared/aiKeys.ts');
 const cases = [], test = (name, run) => cases.push([name, run]);
 const tick = () => new Promise(r => setImmediate(r));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
@@ -87,12 +88,58 @@ test('IDE adapter respects chosen model, tool messages, context bounds and cance
   model.countTokens = async () => 9999;
   await assert.rejects(async () => { for await (const part of runner.stream([{ role: 'user', content: 'long' }], [], new AbortController().signal)) {} }, /上下文/);
 });
-test('BYOK adapter assembles split calls without retries or secret disclosure', async () => {
+test('AI Key selection trims and deduplicates keys, with at most three distinct retries', async () => {
+  const keys = parseAiKeys('a, ,b,a, c ,d,e');
+  assert.deepEqual(keys, ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(parseAiKeys(' , , '), []);
+  const attempted = [];
+  const unavailable = new Error('unavailable');
+  await assert.rejects(requestWithAiKeys(keys, async key => {
+    attempted.push(key);
+    throw unavailable;
+  }), error => error === unavailable);
+  assert.equal(attempted.length, 4);
+  assert.equal(new Set(attempted).size, 4);
+
+  const controller = new AbortController();
+  attempted.length = 0;
+  await assert.rejects(requestWithAiKeys(keys, async key => {
+    attempted.push(key);
+    controller.abort();
+    throw unavailable;
+  }, controller.signal), error => error === unavailable);
+  assert.equal(attempted.length, 1);
+});
+test('BYOK adapter assembles split calls with SDK retries disabled', async () => {
   let options, body; class OpenAI { constructor(value) { options = value; this.chat = { completions: { create: async value => { body = value; return (async function*() { yield { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'quote', arguments: '{"co' } }] } }] }; yield { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'de":"sh600519"}' } }] }, finish_reason: 'tool_calls' }] }; })(); } } }; } }
   const vscode = { workspace: { getConfiguration: () => ({ get: () => ({ apiKey: 'secret', baseUrl: 'https://model.invalid/v1', model: 'selected' }) }) } };
   const { AgentModels } = load('src/service/agentModels.ts', { vscode, openai: { default: OpenAI } }); const runner = await new AgentModels().resolve('byok'); const chunks = [];
   for await (const chunk of runner.stream([{ role: 'user', content: 'test' }], [{ name: 'quote', parameters: {}, description: '' }], new AbortController().signal)) chunks.push(chunk);
   assert.deepEqual(chunks[0].call, { id: 'c', name: 'quote', input: { code: 'sh600519' } }); assert.equal(options.maxRetries, 0); assert.equal(body.model, 'selected'); assert.equal(body.stream, true);
+});
+test('BYOK stream switches keys before the first chunk and preserves a partial reply on failure', async () => {
+  const attempted = [];
+  const interrupted = new Error('stream interrupted');
+  class FakeOpenAI {
+    constructor({ apiKey }) {
+      this.chat = { completions: { create: async function* () {
+        attempted.push(apiKey);
+        if (attempted.length === 1) throw interrupted;
+        yield { choices: [{ delta: { content: '部分回复' } }] };
+        throw interrupted;
+      } } };
+    }
+  }
+  const vscode = { workspace: { getConfiguration: () => ({ get: () => ({ apiKey: 'test-a,test-b,test-c', baseUrl: 'https://model.invalid/v1', model: 'test' }) }) } };
+  const { AgentModels } = load('src/service/agentModels.ts', { vscode, openai: { default: FakeOpenAI } });
+  const runner = await new AgentModels().resolve('byok');
+  const chunks = [];
+  await assert.rejects(async () => {
+    for await (const chunk of runner.stream([], [], new AbortController().signal)) chunks.push(chunk);
+  }, error => error === interrupted);
+  assert.deepEqual(chunks, [{ text: '部分回复' }]);
+  assert.equal(attempted.length, 2);
+  assert.notEqual(attempted[0], attempted[1]);
 });
 test('user and trusted workspace skills override built-ins; untrusted workspace files are never read', async () => {
   let trusted = true; const reads = [];

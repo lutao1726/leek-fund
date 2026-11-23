@@ -1,10 +1,36 @@
 import { get } from 'https';
-import { assertBoard, assertStock, BoardKind, BoardOverview, CHANGE_TYPES, MarketPage, MarketResult, MarketStock, marketNumber, marketTime, parseBoard, parseChanges, parseStock, SectorBoard, StockChange, StockProfile, StockScope, vendorRows } from '../shared/market';
+import { closeCutoff, isTradeDate, limitBreadth, LimitSnapshot, LimitUpPool, parseLimitMembers, parseLimitUpPool, shanghaiDate } from '../shared/limitUp';
+import { assertBoard, assertStock, BoardKind, BoardOverview, CHANGE_TYPES, MarketPage, MarketResult, MarketStock, marketNumber, marketTime, parseBoard, parseChanges, parseStock, SectorBoard, stockCode, StockChange, StockProfile, StockScope, vendorRows } from '../shared/market';
 
 export type MarketTransport = (url: string, signal: AbortSignal) => Promise<any>;
 const PAGE_SIZE = 100;
+const beijingMarket = 'm:0+t:81+s:2048';
+const allStockMarkets = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,' + beijingMarket;
 const fields = 'f2,f3,f6,f8,f12,f13,f14,f20,f22,f62,f104,f105,f124,f128';
 const aborted = () => new Error('市场数据请求已取消');
+
+function quoteConnectionFailed(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH'].includes(code || '') ||
+    /socket hang up|行情请求超时|行情响应中断|行情源未返回有效 JSON|行情源返回 HTTP (?:403|408|429|5\d{2})/.test(error.message);
+}
+
+function normalizeDataCenterRow(row: any) {
+  const precision = marketNumber(row?.f1);
+  const price = marketNumber(row?.f2);
+  const scaled = (value: unknown) => {
+    const number = marketNumber(value);
+    return number === undefined ? undefined : number / 100;
+  };
+  return {
+    ...row,
+    f2: precision !== undefined && Number.isInteger(precision) && precision >= 0 && precision <= 6 &&
+      price !== undefined ? price / 10 ** precision : undefined,
+    f3: scaled(row?.f3), f8: scaled(row?.f8), f22: scaled(row?.f22),
+  };
+}
+
 export const fetchMarketJSON: MarketTransport = (url, signal) => new Promise((resolve, reject) => {
   if (signal.aborted) { reject(aborted()); return; }
   let settled = false; let timer: NodeJS.Timeout;
@@ -29,12 +55,22 @@ export const fetchMarketJSON: MarketTransport = (url, signal) => new Promise((re
 
 interface LoadValue<T> { data: T; asOf?: string; stale?: boolean; error?: string }
 interface Pending { controller: AbortController; clients: Set<symbol>; promise: Promise<MarketResult<any>> }
+interface SnapshotStorage {
+  get<T>(key: string, fallback: T): T;
+  update(key: string, value: unknown): Thenable<void>;
+}
+
+const limitHistoryKey = 'limitUpHistory.v1';
+
 export class MarketDataService {
   private cache = new Map<string, { snapshot: MarketResult<any>; expires: number }>();
   private pending = new Map<string, Pending>();
   private disposed = false;
+  private quoteRetryAt = 0;
+  private storage?: SnapshotStorage;
+  private snapshotWrites: Promise<void> = Promise.resolve();
   constructor(private transport: MarketTransport = fetchMarketJSON, private clock = () => Date.now()) {}
-  initialize() { this.disposed = false; }
+  initialize(storage?: SnapshotStorage) { this.disposed = false; this.quoteRetryAt = 0; this.storage = storage; }
   get activeRequests() { return this.pending.size; }
   private url(path: string, params: Record<string, string | number>, host = 'push2.eastmoney.com') {
     const url = new URL(`https://${host}${path}`);
@@ -42,8 +78,33 @@ export class MarketDataService {
     return url.toString();
   }
   private async list(fs: string, page: number, fid: string, signal: AbortSignal) {
-    const raw = await this.transport(this.url('/api/qt/clist/get', { pn: page, pz: PAGE_SIZE, po: 1, np: 1, fltt: 2, invt: 2, fid, fs, fields }), signal);
-    return vendorRows(raw);
+    return this.primaryQuote(async () => vendorRows(await this.transport(
+      this.url('/api/qt/clist/get', { pn: page, pz: PAGE_SIZE, po: 1, np: 1, fltt: 2, invt: 2, fid, fs, fields }), signal,
+    )), signal);
+  }
+  private async primaryQuote<T>(load: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) throw aborted();
+    if (this.clock() < this.quoteRetryAt) throw new Error('东方财富行情请求暂时断开');
+    try { return await load(); }
+    catch (error) {
+      if (!signal.aborted && quoteConnectionFailed(error)) {
+        this.quoteRetryAt = this.clock() + 60000;
+        throw new Error('东方财富行情请求暂时断开');
+      }
+      throw error;
+    }
+  }
+  private canUseDataCenter(error: unknown, signal: AbortSignal) {
+    return !signal.aborted && error instanceof Error && error.message === '东方财富行情请求暂时断开';
+  }
+  private dataCenterList(fs: string, fid: string, signal: AbortSignal, force: boolean) {
+    // This endpoint returns at most 600 sorted rows and ignores page parameters.
+    return this.read<ReturnType<typeof vendorRows>>('dataCenterList:' + fs + ':' + fid, 15000, async token => {
+      const key = Array.from(new Set([fid, 'f1', ...fields.split(',')])).join(',');
+      const raw = await this.transport(this.url('/dataapi/bkzj/getbkzj', { code: fs, key }, 'data.eastmoney.com'), token);
+      const data = vendorRows(raw);
+      return { data: { ...data, rows: data.rows.map(normalizeDataCenterRow) } };
+    }, signal, force);
   }
   private page(value: number) { if (!Number.isInteger(value) || value < 1 || value > 200) throw new Error('页码须为 1～200'); return value; }
   private latest(items: { quoteTime?: string }[]) { return items.map(item => item.quoteTime).filter((time): time is string => !!time).sort().pop(); }
@@ -93,19 +154,35 @@ export class MarketDataService {
     if (!['industry', 'concept'].includes(kind)) throw new Error('不支持的板块类型');
     return this.read<MarketPage<SectorBoard>>('boards:' + kind, 60000, async token => {
       const items: SectorBoard[] = []; const seen = new Set<string>(); let total = 0; let dropped = false;
-      for (let page = 1; page <= 20; page++) {
-        const result = await this.list(`m:90+t:${kind === 'industry' ? 2 : 3}+f:!50`, page, 'f3', token);
-        total = result.total;
-        for (const raw of result.rows) {
+      const fs = `m:90+t:${kind === 'industry' ? 2 : 3}+f:!50`;
+      const append = (rows: unknown[]) => {
+        for (const raw of rows) {
           const board = parseBoard(raw, kind);
           if (!board) { dropped = true; continue; }
           if (seen.has(board.code)) { dropped = true; continue; }
           seen.add(board.code); items.push(board);
         }
-        if (page * PAGE_SIZE >= total) break;
+      };
+      let backup: MarketResult<ReturnType<typeof vendorRows>> | undefined;
+      try {
+        for (let page = 1; page <= 20; page++) {
+          const result = await this.list(fs, page, 'f3', token);
+          total = result.total;
+          append(result.rows);
+          if (page * PAGE_SIZE >= total) break;
+        }
+      } catch (error) {
+        if (!this.canUseDataCenter(error, token)) throw error;
+        backup = await this.dataCenterList(fs, 'f3', token, force);
+        items.length = 0;
+        seen.clear();
+        dropped = false;
+        total = backup.data.total;
+        append(backup.data.rows);
       }
       if (total && !items.length) throw new Error('板块记录无法识别');
-      return { data: { items, total, page: 1, pageSize: items.length, partial: dropped || items.length < total }, asOf: this.latest(items) };
+      return { data: { items, total, page: 1, pageSize: items.length, partial: dropped || items.length < total },
+        asOf: this.latest(items), stale: backup?.stale, error: backup?.error };
     }, signal, force);
   }
   overview(signal: AbortSignal, force = false) {
@@ -129,27 +206,52 @@ export class MarketDataService {
   }
   leaders(page: number, signal: AbortSignal, force = false) {
     this.page(page);
-    return this.stocksPage('leaders:' + page, 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048', page, 'f3', signal, force);
+    return this.stocksPage('leaders:' + page, allStockMarkets, page, 'f3', signal, force);
   }
   universe(scope: StockScope, page: number, signal: AbortSignal, force = false) {
     this.page(page);
-    const markets = { all: 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048', star: 'm:1+t:23', chinext: 'm:0+t:80' };
+    const markets: Record<StockScope, string> = { all: allStockMarkets, star: 'm:1+t:23', chinext: 'm:0+t:80', beijing: beijingMarket };
     if (!Object.prototype.hasOwnProperty.call(markets, scope)) throw new Error('不支持的市场范围');
     return this.stocksPage(`universe:${scope}:${page}`, markets[scope], page, 'f20', signal, force);
   }
   private stocksPage(key: string, fs: string, page: number, fid: string, signal: AbortSignal, force: boolean) {
     return this.read<MarketPage<MarketStock>>(key, 15000, async token => {
-      const result = await this.list(fs, page, fid, token);
+      let result;
+      let backup: MarketResult<ReturnType<typeof vendorRows>> | undefined;
+      let availableTotal: number | undefined;
+      let visiblePage = page;
+      try { result = await this.list(fs, page, fid, token); }
+      catch (error) {
+        if (!this.canUseDataCenter(error, token)) throw error;
+        backup = await this.dataCenterList(fs, fid, token, force);
+        const { rows, total } = backup.data;
+        availableTotal = Math.min(rows.length, total);
+        visiblePage = Math.min(page, Math.max(1, Math.ceil(availableTotal / PAGE_SIZE)));
+        result = { total, rows: rows.slice((visiblePage - 1) * PAGE_SIZE, visiblePage * PAGE_SIZE) };
+      }
       const items = result.rows.map(parseStock).filter((row): row is MarketStock => !!row);
       if (result.rows.length && !items.length) throw new Error('个股记录无法识别');
-      return { data: { items, total: result.total, page, pageSize: PAGE_SIZE, partial: items.length < result.rows.length }, asOf: this.latest(items) };
+      return { data: { items, total: result.total, page: visiblePage, pageSize: PAGE_SIZE, availableTotal,
+        partial: items.length < result.rows.length || (availableTotal !== undefined && availableTotal < result.total) },
+        asOf: this.latest(items), stale: backup?.stale, error: backup?.error };
     }, signal, force);
   }
   boardQuote(board: string, signal: AbortSignal, force = false) {
     assertBoard(board);
     return this.read<Omit<SectorBoard, 'kind'>>('quote:' + board, 15000, async token => {
       // List/ulist fields share the same units; stock/get uses a different field dictionary.
-      const response = await this.transport(this.url('/api/qt/ulist.np/get', { secids: '90.' + board, fltt: 2, fields }), token);
+      let response;
+      try {
+        response = await this.primaryQuote(() => this.transport(
+          this.url('/api/qt/ulist.np/get', { secids: '90.' + board, fltt: 2, fields }), token,
+        ), token);
+      } catch (error) {
+        if (!this.canUseDataCenter(error, token)) throw error;
+        const overview = await this.overview(token, force);
+        const data = overview.data.industry.find(row => row.code === board) ?? overview.data.concept.find(row => row.code === board);
+        if (!data) throw new Error('数据中心暂未返回该板块报价');
+        return { data, asOf: data.quoteTime, stale: overview.stale, error: overview.error };
+      }
       const raw = vendorRows(response).rows.find(row => row.f12 === board);
       if (!raw) throw new Error('板块代码与报价不匹配');
       const data = { code: board, name: String(raw.f14 || board), price: marketNumber(raw.f2), percent: marketNumber(raw.f3), marketCap: marketNumber(raw.f20), turnoverRate: marketNumber(raw.f8), netInflow: marketNumber(raw.f62), quoteTime: marketTime(raw.f124) };
@@ -172,6 +274,199 @@ export class MarketDataService {
       const raw = await this.transport(url, token);
       return { data: parseChanges(raw, page) };
     }, signal, force);
+  }
+  limitUpDates(signal: AbortSignal, force = false) {
+    return this.read<string[]>('limitUpDates', 60000, async token => {
+      // Use index sessions so holidays and zero-limit-up days do not skew the denominator.
+      const raw = await this.transport(this.url('/appstock/app/fqkline/get', {
+        param: 'sh000001,day,,,12,qfq',
+      }, 'web.ifzq.gtimg.cn'), token);
+      const rows = raw?.data?.sh000001?.day ?? raw?.data?.sh000001?.qfqday;
+      const today = this.shanghaiDate();
+      if (raw?.code !== 0 || !Array.isArray(rows)) throw new Error('腾讯行情未返回有效交易日');
+      const dates = new Set<string>();
+      for (const row of rows) {
+        if (!Array.isArray(row) || !isTradeDate(row[0])) throw new Error('交易日日线记录无法识别');
+        if (row[0] <= today) dates.add(row[0]);
+      }
+      if (!dates.size) throw new Error('暂无可用交易日');
+      return { data: Array.from(dates).sort().reverse().slice(0, 12) };
+    }, signal, force);
+  }
+  limitUpPool(tradeDate: string, signal: AbortSignal, force = false) {
+    if (!isTradeDate(tradeDate) || tradeDate > this.shanghaiDate()) throw new Error('请选择有效交易日');
+    return this.read<LimitUpPool>('limitUpPool:' + tradeDate, 30000, async token => {
+      const raw = await this.transport(this.url('/getTopicZTPool', {
+        ut: '7eea3edcaed734bea9cbfc24409ed989', dpt: 'wz.ztzt', Pageindex: 0, pagesize: 500,
+        sort: 'fbt:asc', date: tradeDate.replace(/-/g, ''),
+      }, 'push2ex.eastmoney.com'), token);
+      const data = parseLimitUpPool(raw, tradeDate);
+      return { data };
+    }, signal, force);
+  }
+  private limitMembers(kind: 'broken' | 'down' | 'feedback', date: string, signal: AbortSignal, force: boolean) {
+    const sources = {
+      broken: ['getTopicZBPool', 'fbt:asc', '炸板池'],
+      down: ['getTopicDTPool', 'fund:asc', '跌停池'],
+      feedback: ['getYesterdayZTPool', 'zs:desc', '昨日涨停反馈'],
+    };
+    const [endpoint, sort, label] = sources[kind];
+    return this.read('limitMembers:' + kind + ':' + date, 30000, async token => {
+      const raw = await this.transport(this.url('/' + endpoint, {
+        ut: '7eea3edcaed734bea9cbfc24409ed989', dpt: 'wz.ztzt', Pageindex: 0, pagesize: 500,
+        sort, date: date.replace(/-/g, ''),
+      }, 'push2ex.eastmoney.com'), token);
+      return { data: parseLimitMembers(raw, date, label) };
+    }, signal, force);
+  }
+  limitMetrics(date: string, previous: string | undefined, signal: AbortSignal, force = false) {
+    if (!isTradeDate(date) || date > this.shanghaiDate() ||
+      (previous !== undefined && (!isTradeDate(previous) || previous >= date))) throw new Error('请选择有效交易日');
+    return this.read<LimitSnapshot>('limitMetrics:' + date + ':' + (previous ?? ''), 30000, async token => {
+      const sessions = await this.limitUpDates(token);
+      const index = sessions.data.indexOf(date);
+      if (sessions.stale || index < 0 || sessions.data[index + 1] !== previous) {
+        throw new Error('暂无法确认相邻交易日，请刷新交易日');
+      }
+      const startedAt = this.clock();
+      const close = closeCutoff(date);
+      const closed = startedAt >= close;
+      const refresh = force || closed;
+      const [current, broken, down, prior, feedback] = await Promise.allSettled([
+        this.limitUpPool(date, token, refresh),
+        this.limitMembers('broken', date, token, refresh),
+        this.limitMembers('down', date, token, refresh),
+        previous ? this.limitUpPool(previous, token, force) : Promise.resolve(undefined),
+        previous ? this.limitMembers('feedback', date, token, refresh) : Promise.resolve(undefined),
+      ]);
+      if (token.aborted) throw aborted();
+      if (current.status === 'rejected') throw current.reason;
+      if (current.value.data.partial) throw new Error('涨停池不完整，暂不能计算盘面指标');
+      const issues: string[] = [];
+      const fresh = <T>(result: PromiseSettledResult<MarketResult<T> | undefined>, label: string, cutoff: number) => {
+        if (result.status === 'fulfilled' && result.value && !result.value.stale &&
+          Date.parse(result.value.fetchedAt) >= cutoff) return result.value.data;
+        issues.push(label + '暂不可用');
+        return undefined;
+      };
+      const earliest = closed ? close : Date.parse(date + 'T00:00:00+08:00');
+      const currentPool = fresh(current, '涨停池', earliest);
+      if (!currentPool) throw new Error('涨停池缺少本次所需时点的快照，请刷新');
+      const brokenPool = fresh(broken, '炸板池', earliest);
+      const downPool = fresh(down, '跌停池', earliest);
+      let priorPool = previous ? fresh(prior, '上一交易日涨停池', closeCutoff(previous)) : undefined;
+      if (priorPool?.partial) { issues.push('上一交易日涨停池不完整'); priorPool = undefined; }
+      const feedbackRows = previous ? fresh(feedback, '昨日涨停反馈', earliest) : undefined;
+      const snapshot: LimitSnapshot = {
+        tradeDate: date, previousDate: previous, capturedAt: new Date(startedAt).toISOString(), closed,
+        excludingST: limitBreadth(currentPool, priorPool, brokenPool, downPool, feedbackRows, false),
+        includingST: limitBreadth(currentPool, priorPool, brokenPool, downPool, feedbackRows, true),
+        issues,
+      };
+      if (closed && !issues.length) {
+        try { await this.saveLimitSnapshot(snapshot); }
+        catch { issues.push('历史快照保存失败'); }
+      }
+      return { data: snapshot, stale: issues.length > 0 };
+    }, signal, force);
+  }
+  limitConcepts(date: string, signal: AbortSignal, force = false) {
+    if (!isTradeDate(date) || date > this.shanghaiDate()) throw new Error('请选择有效交易日');
+    return this.read<Record<string, string[]>>('limitConcepts:' + date, 5 * 60000, async token => {
+      const pool = await this.limitUpPool(date, token);
+      const entries: Record<string, string[]> = {};
+      const codes = pool.data.items.map(stock => stock.code);
+      const batches: string[][] = [];
+      for (let offset = 0; offset < codes.length; offset += 100) batches.push(codes.slice(offset, offset + 100));
+      const results = await Promise.allSettled(batches.map(async batch => {
+        const byVendor = new Map(batch.map(code => [code.slice(2) + '.' + code.slice(0, 2).toUpperCase(), code]));
+        const url = this.url('/securities/api/data/v1/get', {
+          reportName: 'RPT_F10_ORG_BASICINFO', columns: 'SECUCODE,BLGAINIAN',
+          filter: '(SECUCODE in (' + Array.from(byVendor.keys(), key => '"' + key + '"').join(',') + '))',
+          pageSize: 100, pageNumber: 1,
+        }, 'datacenter.eastmoney.com');
+        const raw = await this.transport(url, token);
+        if (raw?.success !== true || !Array.isArray(raw.result?.data)) throw new Error('概念标签暂不可用');
+        for (const row of raw.result.data) {
+          const code = byVendor.get(row?.SECUCODE);
+          if (code && typeof row.BLGAINIAN === 'string') {
+            entries[code] = Array.from(new Set<string>(row.BLGAINIAN.split(',').map((tag: string) => tag.trim()).filter(Boolean))).slice(0, 60);
+          }
+        }
+      }));
+      const partial = pool.stale || pool.data.partial || results.some(result => result.status === 'rejected');
+      if (codes.length && !Object.keys(entries).length) throw new Error('涨停股概念标签暂不可用');
+      return { data: entries, stale: partial, error: partial ? '部分概念标签暂不可用' : undefined };
+    }, signal, force);
+  }
+  limitHistory(): LimitSnapshot[] {
+    return this.storage?.get<LimitSnapshot[]>(limitHistoryKey, []) ?? [];
+  }
+  private saveLimitSnapshot(snapshot: LimitSnapshot) {
+    const storage = this.storage;
+    if (!storage) return Promise.resolve();
+    const save = this.snapshotWrites.then(async () => {
+      const rows = storage.get<LimitSnapshot[]>(limitHistoryKey, []);
+      const existing = rows.find(row => row.tradeDate === snapshot.tradeDate);
+      if (existing && existing.capturedAt >= snapshot.capturedAt) return;
+      if (existing?.previousDate && !snapshot.previousDate) return;
+      await storage.update(limitHistoryKey, [snapshot, ...rows.filter(row => row.tradeDate !== snapshot.tradeDate)]
+        .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate)).slice(0, 90));
+    });
+    this.snapshotWrites = save.catch(() => {});
+    return save;
+  }
+  async backfillLimitHistory(signal: AbortSignal) {
+    const { data: dates } = await this.limitUpDates(signal);
+    const candidates = dates.slice(0, -1).filter(date => this.clock() >= closeCutoff(date) &&
+      !this.limitHistory().some(row => row.tradeDate === date && row.previousDate)).slice(0, 4);
+    const missed: string[] = [];
+    for (let i = 0; i < candidates.length; i += 2) {
+      if (signal.aborted) throw aborted();
+      await Promise.all(candidates.slice(i, i + 2).map(async date => {
+        try {
+          const snapshot = await this.limitMetrics(date, dates[dates.indexOf(date) + 1], signal, true);
+          if (snapshot.stale || snapshot.data.issues.length) missed.push(date);
+        } catch { missed.push(date); }
+      }));
+    }
+    if (signal.aborted) throw aborted();
+    return { rows: this.limitHistory(), missed: missed.sort().reverse() };
+  }
+  async conditionQuotes(codes: string[], signal: AbortSignal) {
+    if (!codes.length || codes.length > 20) throw new Error('观察标的数量无效');
+    const secids = codes.map(code => (assertStock(code).startsWith('sh') ? '1.' : '0.') + code.slice(2)).join(',');
+    const response = await this.transport(this.url('/api/qt/ulist.np/get', {
+      secids, fltt: 2, fields: 'f2,f12,f13,f124',
+    }), signal);
+    const values = new Map<string, { price: number; time: number }>();
+    for (const raw of vendorRows(response).rows) {
+      const code = stockCode(raw.f12, raw.f13);
+      const price = marketNumber(raw.f2);
+      const time = marketTime(raw.f124);
+      if (code && codes.includes(code) && price !== undefined && price > 0 && time) {
+        values.set(code, { price, time: Date.parse(time) });
+      }
+    }
+    return values;
+  }
+  conditionClose(code: string, tradeDate: string, signal: AbortSignal) {
+    assertStock(code);
+    if (!isTradeDate(tradeDate) || this.clock() < closeCutoff(tradeDate)) throw new Error('收盘价尚不可用');
+    return this.read<number>('conditionClose:' + code + ':' + tradeDate, 5 * 60000, async token => {
+      // Explicitly request unadjusted prices to compare with the user's nominal price threshold.
+      const raw = await this.transport(this.url('/appstock/app/fqkline/get', {
+        param: code + ',day,,,12,',
+      }, 'web.ifzq.gtimg.cn'), token);
+      const rows = raw?.data?.[code]?.day;
+      const row = raw?.code === 0 && Array.isArray(rows) && rows.find(item => Array.isArray(item) && item[0] === tradeDate);
+      const price = row && marketNumber(row[2]);
+      if (typeof price !== 'number' || price <= 0) throw new Error('该标的缺少对应交易日的未复权收盘价');
+      return { data: price, asOf: tradeDate };
+    }, signal);
+  }
+  private shanghaiDate() {
+    return shanghaiDate(this.clock());
   }
   profile(code: string, signal: AbortSignal, force = false) {
     assertStock(code);

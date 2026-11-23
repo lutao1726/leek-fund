@@ -4,6 +4,7 @@ import globalState from '../globalState';
 import { getTemplateFileContent } from '../shared/utils';
 import axios from 'axios';
 import OpenAI from 'openai';
+import { parseAiKeys, requestWithAiKeys } from '../shared/aiKeys';
 import { window, workspace } from 'vscode';
 import { error } from 'console';
 import { fetchJYGNewsByCode } from './jiuyangongshe-news';
@@ -51,20 +52,17 @@ export class XuanGuBaoNewsView {
 
   async send_ai(userMessage: string): Promise<string> {
     try {
-      const config = workspace.getConfiguration();
-
       const aiConfig = this.getAiConfig();
-
-      const openai = new OpenAI({
-        apiKey: aiConfig.apiKey,
-        baseURL: aiConfig.baseUrl,
-      });
-
-      if(!aiConfig.apiKey || !aiConfig.baseUrl || !aiConfig.model) {
+      const keys = parseAiKeys(aiConfig.apiKey);
+      if (!keys.length || !aiConfig.baseUrl || !aiConfig.model) {
         return "AI配置不完整,请检查配置";
       }
 
-      const completion = await openai.chat.completions.create({
+      const completion = await requestWithAiKeys(keys, apiKey => new OpenAI({
+        apiKey,
+        baseURL: aiConfig.baseUrl,
+        maxRetries: 0,
+      }).chat.completions.create({
         model: aiConfig.model,
         messages: [
           {
@@ -75,11 +73,11 @@ export class XuanGuBaoNewsView {
         ],
         max_tokens: 4000,
         temperature: 0.7,
-      });
+      }));
 
       return completion.choices[0]?.message?.content || "抱歉，我没有收到回复";
     } catch (error) {
-      console.error('AI请求失败:', error);
+      console.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
       return "抱歉，AI服务暂时不可用，请稍后再试";
     }
   }

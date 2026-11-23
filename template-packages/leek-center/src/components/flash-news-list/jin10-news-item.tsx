@@ -19,6 +19,16 @@ function pickTitleAndSummary(content: string) {
 }
 
 const Jin10NewsItem: NewsItemFunctionComponent = function ({ news }) {
+  if (news.history) {
+    const { title, content, url } = news.history;
+    return (
+      <>
+        {title && <div className="flash-news-title">{title}</div>}
+        {content && content !== title && <div className="flash-news-summary">{content}</div>}
+        <a href={url}>金十快讯原文</a>
+      </>
+    );
+  }
   const { type, data } = news;
   if (type === 0) {
     const contentNews = pickTitleAndSummary(data.content);

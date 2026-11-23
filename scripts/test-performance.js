@@ -29,6 +29,7 @@ async function main() {
     '../shared/utils': { events: { emit() {} }, sortData: x => x, randHeader: () => ({}) },
     '../shared/xueqiu-helper': {}, './leekService': { LeekService: class {} }, moment: require('moment'),
     'moment-timezone': require('moment-timezone'), '../shared/log': { default: {} }, '../shared/tencentStock': {},
+    '../shared/binance': load('src/shared/binance.ts', {}),
     '../shared/portfolio': { readPositions: () => [] },
   };
   const StockService = load('src/explorer/stockService.ts', mocks).default;
@@ -86,19 +87,45 @@ async function main() {
   const activeIntervals = new Set(), activeTimeouts = new Set(); let sequence = 0;
   class Socket { constructor() { this.handlers = {}; } addEventListener(name, fn) { this.handlers[name] = fn; } removeAllListeners() {} close() {} send() {} }
   Socket.OPEN = 1;
+  let tokenChange;
+  let historyToken;
+  let tokenListenerDisposed = false;
+  const history = [];
+  const historyEntry = { id: '20261111123456000000', title: '金十标题', content: '金十正文', time: 1794371696000, important: false };
+  globalState.context = { secrets: { onDidChange: listener => {
+    tokenChange = listener;
+    return { dispose() { tokenListenerDisposed = true; } };
+  } } };
   const Jin10 = load('src/output/flash-news/impl/Jin10FlushService.ts', {
-    ws: Socket, '../../../globalState': { default: globalState }, '../NewsFlushServiceAbstractClass': { default: class {} },
+    ws: Socket, '../../../globalState': { default: globalState }, '../NewsFlushServiceAbstractClass': {
+      default: class { print(_text, source) { history.push(source); } },
+    },
+    '../../../shared/jin10Auth': { getJin10Token: async () => historyToken, JIN10_TOKEN_KEY: 'jin10-token' },
+    '../../../service/jin10Flash': { listJin10Flash: async () => [historyEntry] },
   }, {
+    AbortController,
     setInterval: () => { activeIntervals.add(++sequence); return sequence; },
     clearInterval: id => activeIntervals.delete(id),
     setTimeout: fn => { activeTimeouts.add(++sequence); return sequence; },
     clearTimeout: id => activeTimeouts.delete(id),
   }).default;
   const news = new Jin10({});
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+  assert.equal(history.length, 0);
+  historyToken = 'test-only-token';
+  tokenChange({ key: 'jin10-token' });
+  await flush();
+  assert.equal(history.length, 1);
+  assert.equal(history[0].data.history.url, 'https://flash.jin10.com/detail/20261111123456000000');
+  tokenChange({ key: 'jin10-token' });
+  await flush();
+  assert.equal(history.length, 1);
   news.ws.handlers.open(); news.openSocket(); news.ws.handlers.open();
   assert.equal(activeIntervals.size, 1);
   news.ws.handlers.close(); assert.equal(activeTimeouts.size, 1);
   news.destroy(); assert.equal(activeIntervals.size, 0); assert.equal(activeTimeouts.size, 0);
+  assert.equal(tokenListenerDisposed, true);
   console.log('PASS reconnect and destroy clean up heartbeat and reconnect timers');
   const { QuoteUpdates } = load('src/shared/quoteUpdates.ts', {});
   const transport = new QuoteUpdates();

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Card, Form, Input, InputNumber, Popconfirm, Select, Space, Spin, Switch, Tabs, Tag, Typography, message } from 'antd';
 import type { DisplayPreferences } from '../../../../src/shared/presentation';
+import AIConfig from './data-center/ai-config';
 import { postMessage } from '@/utils/common';
 
 type HookStatus = { enabled: boolean; targets: { provider: string; configured: boolean }[] };
@@ -16,12 +17,17 @@ const sidebarViews = [
   { key: 'sidebarAgentEnabled', id: 'agent', label: 'LeekAgent（AI 助手）' },
 ] as const;
 
-export default function PresentationSettings() {
-  const [activeTab, setActiveTab] = useState('status');
+export default function PresentationSettings({ location }: { location?: { search: string } }) {
+  const requestedTab = new URLSearchParams(location?.search || '').get('tab');
+  const [activeTab, setActiveTab] = useState(requestedTab === 'ai' ? 'ai' : 'status');
+  useEffect(() => { if (requestedTab === 'ai') setActiveTab('ai'); }, [location, requestedTab]);
   const [form] = Form.useForm();
   const [hooksForm] = Form.useForm();
   const [accountForm] = Form.useForm();
+  const [jin10Form] = Form.useForm();
   const [accountConfigured, setAccountConfigured] = useState(false);
+  const [jin10Configured, setJin10Configured] = useState(false);
+  const [jin10Check, setJin10Check] = useState<{ success: boolean; text: string }>();
   const [draft, setDraft] = useState<DisplayPreferences>();
   const [saved, setSaved] = useState<DisplayPreferences>();
   const [stocks, setStocks] = useState<{ code: string; name: string }[]>([]);
@@ -34,8 +40,10 @@ export default function PresentationSettings() {
         const data = event.data.data;
         setDraft(data.settings); setSaved(data.settings); setStocks(data.stocks); setHooks(data.webhook); form.setFieldsValue(data.settings);
         setAccountConfigured(data.xuanGuBao?.configured === true);
+        setJin10Configured(data.jin10?.configured === true);
       }
       if (event.data?.command === 'xuanGuBaoAccountStatus') setAccountConfigured(event.data.data.configured === true);
+      if (event.data?.command === 'jin10AccountStatus') setJin10Configured(event.data.data.configured === true);
       if (event.data?.command === 'webhookStatus') setHooks(event.data.data);
       if (event.data?.command === 'presentationChanged') {
         const bossMode = event.data.data.bossMode === true;
@@ -43,6 +51,21 @@ export default function PresentationSettings() {
       }
       if (event.data?.command === 'presentationResult') {
         setBusy(false);
+        const result = event.data.data;
+        if (result.command === 'testJin10Connection') {
+          setJin10Check({ success: result.success, text: result.success ? `金十连接成功，读取到 ${result.count} 条快讯` : result.error });
+          return;
+        }
+        if (['saveJin10Token', 'clearJin10Token'].includes(result.command)) {
+          if (result.success) {
+            jin10Form.resetFields();
+            setJin10Check(undefined);
+            message.success(result.command === 'clearJin10Token' ? '金十 Token 已清除' : '金十 Token 已保存');
+          } else {
+            setJin10Check({ success: false, text: result.error });
+          }
+          return;
+        }
         if (event.data.data.command === 'saveXuanGuBaoAccount') accountForm.resetFields(['password']);
         if (event.data.data.success && ['saveXuanGuBaoAccount', 'clearXuanGuBaoAccount'].includes(event.data.data.command)) {
           accountForm.resetFields(); setError('');
@@ -55,7 +78,7 @@ export default function PresentationSettings() {
     };
     window.addEventListener('message', receive); postMessage('getPresentationSettings');
     return () => window.removeEventListener('message', receive);
-  }, [form, hooksForm, accountForm]);
+  }, [form, hooksForm, accountForm, jin10Form]);
   const send = (command: string, data: unknown) => { setBusy(true); setError(''); postMessage(command, data); };
   const save = async () => { await form.validateFields(); send('savePresentationSettings', form.getFieldsValue(true)); };
   const move = (from: string, to: string) => {
@@ -67,7 +90,7 @@ export default function PresentationSettings() {
   const toggle = (name: keyof DisplayPreferences, label: string) => <Form.Item name={name} label={label} valuePropName="checked"><Switch disabled={busy} aria-label={label} /></Form.Item>;
   if (!draft) return <div style={{ padding: 32 }}><Spin /> 正在读取个性化设置…</div>;
   return <div style={{ padding: 24, maxWidth: 1080, margin: '0 auto' }}>
-    <Space style={{ justifyContent: 'space-between', width: '100%', marginBottom: 16 }}><Typography.Title level={3} style={{ margin: 0 }}>个性化设置</Typography.Title>{!['account', 'webhook'].includes(activeTab) && <Button type="primary" loading={busy} onClick={() => { save().catch(() => {}); }}>保存显示设置</Button>}</Space>
+    <Space style={{ justifyContent: 'space-between', width: '100%', marginBottom: 16 }}><Typography.Title level={3} style={{ margin: 0 }}>个性化设置</Typography.Title>{!['account', 'webhook', 'ai'].includes(activeTab) && <Button type="primary" loading={busy} onClick={() => { save().catch(() => {}); }}>保存显示设置</Button>}</Space>
     {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
     <Form form={form} component="div" layout="vertical" onValuesChange={(_, all) => setDraft({ ...draft, ...all })}>
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
@@ -108,7 +131,7 @@ export default function PresentationSettings() {
           <Space size={36}><Form.Item name="blameRotateSeconds" label="行尾轮播间隔（秒）"><InputNumber min={3} max={300} /></Form.Item><Form.Item name="blameCodeLensCount" label="文件顶部行情数量"><InputNumber min={0} max={10} /></Form.Item></Space>
           <Card size="small" title="旁注预览">{draft.blameAuthor}, just now • 示例股票 100.00 (+1.23%)</Card>
         </Tabs.TabPane>
-        <Tabs.TabPane tab="选股宝账号配置" key="account">
+        <Tabs.TabPane tab="账号配置" key="account">
           <Card title="选股宝账号配置" extra={<Tag color={accountConfigured ? 'green' : 'default'}>{accountConfigured ? '已配置' : '未配置'}</Tag>}>
             <Typography.Paragraph>用于选股宝快讯登录。账号密码保存在编辑器安全存储中，已保存的凭据不会回显。此处单独保存，无需点击「保存显示设置」。</Typography.Paragraph>
             <Form form={accountForm} layout="vertical">
@@ -117,6 +140,22 @@ export default function PresentationSettings() {
               <Space>
                 <Button type="primary" disabled={busy} onClick={() => { accountForm.validateFields().then(values => send('saveXuanGuBaoAccount', values)).catch(() => {}); }}>{accountConfigured ? '更换选股宝账号' : '保存选股宝账号'}</Button>
                 <Popconfirm title="确认清除选股宝账号和登录缓存？" onConfirm={() => send('clearXuanGuBaoAccount', {})} okText="清除" cancelText="取消" disabled={busy || !accountConfigured}><Button danger disabled={busy || !accountConfigured}>清除选股宝账号</Button></Popconfirm>
+              </Space>
+            </Form>
+          </Card>
+          <Card title="金十快讯" style={{ marginTop: 16 }} extra={<Tag color={jin10Configured ? 'green' : 'default'}>{jin10Configured ? '已配置' : '未配置'}</Tag>}>
+            <Typography.Paragraph>使用金十开放平台的 MCP Token 加载最近快讯。Token 保存在编辑器安全存储中，可在保存后测试连接。</Typography.Paragraph>
+            {jin10Check && <Alert type={jin10Check.success ? 'success' : 'error'} showIcon message={jin10Check.text} style={{ marginBottom: 16 }} />}
+            <Form form={jin10Form} layout="vertical">
+              <Form.Item name="token" label="金十 MCP Token" rules={[{ required: true, whitespace: true, message: '请输入金十 MCP Token' }]}>
+                <Input.Password autoComplete="new-password" placeholder="粘贴金十 MCP Token" disabled={busy} />
+              </Form.Item>
+              <Space>
+                <Button type="primary" loading={busy} onClick={() => { jin10Form.validateFields().then(values => send('saveJin10Token', values)).catch(() => {}); }}>{jin10Configured ? '更换金十 Token' : '保存金十 Token'}</Button>
+                <Button disabled={busy || !jin10Configured} onClick={() => { setJin10Check(undefined); send('testJin10Connection', {}); }}>测试金十连接</Button>
+                <Popconfirm title="确认清除金十 Token？" onConfirm={() => send('clearJin10Token', {})} okText="清除" cancelText="取消" disabled={busy || !jin10Configured}>
+                  <Button danger disabled={busy || !jin10Configured}>清除金十 Token</Button>
+                </Popconfirm>
               </Space>
             </Form>
           </Card>
@@ -133,6 +172,9 @@ export default function PresentationSettings() {
             </Form>
             <Typography.Text type="secondary">地址与签名密钥保存在编辑器 SecretStorage，使用显示设置导出时不会包含这些信息。</Typography.Text>
           </Card>
+        </Tabs.TabPane>
+        <Tabs.TabPane tab="AI 配置" key="ai">
+          <AIConfig embedded />
         </Tabs.TabPane>
       </Tabs>
     </Form>

@@ -32,6 +32,7 @@ export default function LHeader() {
         <Menu.Item key="/learning">学习专栏</Menu.Item>
         <Menu.Item key="/news">新闻快讯</Menu.Item>
         <Menu.Item key="/stock-changes">个股异动</Menu.Item>
+        <Menu.Item key="/limit-up">短线连板</Menu.Item>
         <Menu.Item key="/market-map">大盘云图</Menu.Item>
         <Menu.Item key="/sector-boards">板块行情</Menu.Item>
         <Menu.Item key="/data-center">数据中心</Menu.Item>

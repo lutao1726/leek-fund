@@ -14,10 +14,13 @@ export function MarketStatus({ result, error }: { result?: MarketResult<any>; er
 
 export function StockTable({ value, loading, onPage, onStock }: { value?: MarketPage<MarketStock>; loading: boolean; onPage: (page: number) => void; onStock: (code: string) => void }) {
   const state = useMarketState(); const actions = useMarketActions();
+  const availableTotal = value?.availableTotal ?? value?.total ?? 0;
   return <>
     {actions.error && <Alert type="error" message={actions.error} showIcon />}
-    {value?.partial && <Alert type="warning" message="部分来源记录缺少有效代码，当前页仅展示可识别股票。" />}
-    <Table<MarketStock> size="small" rowKey="code" loading={loading} dataSource={value?.items || []} scroll={{ x: 850 }} pagination={{ current: value?.page || 1, pageSize: 100, total: value?.total || 0, onChange: onPage, showSizeChanger: false, showTotal: total => `共 ${total} 条` }} columns={[
+    {value?.partial && <Alert type="warning" message={availableTotal < value.total
+      ? `备用行情接口仅提供排名前 ${availableTotal} 只，共 ${value.total} 只。`
+      : '部分来源记录缺少有效代码，当前页仅展示可识别股票。'} />}
+    <Table<MarketStock> size="small" rowKey="code" loading={loading} dataSource={value?.items || []} scroll={{ x: 850 }} pagination={{ current: value?.page || 1, pageSize: 100, total: availableTotal, onChange: onPage, showSizeChanger: false, showTotal: total => `共 ${total} 条` }} columns={[
       { title: '股票', key: 'stock', render: (_, row) => <Button type="link" onClick={() => onStock(row.code)}>{row.name}<small> {row.code}</small></Button> },
       { title: '现价', dataIndex: 'price', render: value => marketMoney(value) },
       { title: '涨跌幅', dataIndex: 'percent', sorter: (a, b) => (a.percent ?? -Infinity) - (b.percent ?? -Infinity), render: value => <span style={{ color: marketColor(value) }}>{marketPercent(value)}</span> },

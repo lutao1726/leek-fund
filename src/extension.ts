@@ -33,6 +33,7 @@ import { webhook } from './service/webhook';
 import { BlameQuotes } from './service/blame';
 import { NewsPanel } from './webview/newsPanel';
 import { marketData } from './service/marketData';
+import { researchWatch } from './service/researchWatch';
 import { agent } from './service/agent';
 import { AgentView } from './webview/agentView';
 import { registerAgentChat } from './service/agentChat';
@@ -55,7 +56,7 @@ export async function activate(context: ExtensionContext) {
   globalState.context = context;
   registerXuanGuBaoAuth(context);
   webhook.initialize(context);
-  marketData.initialize();
+  marketData.initialize(context.globalState);
   context.subscriptions.push(marketData);
   context.subscriptions.push(webhook);
   const newsPanel = new NewsPanel();
@@ -77,6 +78,8 @@ export async function activate(context: ExtensionContext) {
 
   const stockService = new StockService(context);
   await research.initialize(context, stockService);
+  researchWatch.initialize(context);
+  context.subscriptions.push(researchWatch);
   await agent.initialize(context, stockService);
   const agentView = new AgentView(context);
   context.subscriptions.push(window.registerWebviewViewProvider('leekFundView.agent', agentView, { webviewOptions: { retainContextWhenHidden: true } }),

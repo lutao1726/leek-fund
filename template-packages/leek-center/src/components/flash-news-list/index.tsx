@@ -5,12 +5,14 @@ import store from '@/stores/index';
 import dayjs from 'dayjs';
 import XuanGuBaoNewsItem from './xuangubao-news-item';
 import Jin10NewsItem from './jin10-news-item';
+import ClsNewsItem from './cls-news-item';
 
 import './index.less';
 
 const NewsTypeMapComponents = {
   xgb: XuanGuBaoNewsItem,
   jin10: Jin10NewsItem,
+  cls: ClsNewsItem,
 };
 
 export type NewsItemFunctionComponent = React.FC<{
@@ -41,7 +43,7 @@ export default function FlashNewsList({
   return useObserver(() => {
     const newsList = store.news.newsList.filter((news) =>
       filterNews(newsFilter, news)
-    );
+    ).sort((left, right) => right.time - left.time);
     const dateSet = new Set<string>();
     const currentPage = Math.min(page, Math.max(1, Math.ceil(newsList.length / 50)));
     if (!newsList.length) {

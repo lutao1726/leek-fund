@@ -1,7 +1,6 @@
-import React, { ReactElement, lazy, useRef, useState, useEffect } from 'react';
-import { Layout, Menu, Modal, Form, Input, message } from 'antd';
-import { Link, Route, Switch, Redirect } from 'react-router-dom';
-import { postMessage } from '@/utils/common';
+import React, { ReactElement, lazy, useRef } from 'react';
+import { Layout, Menu } from 'antd';
+import { Link, Route, Switch, Redirect, useHistory } from 'react-router-dom';
 import AIChat, { AIChatRef } from './components/AIChat';
 import { AIContext } from './context';
 const NxfxbPage = lazy(() => import('./nxfxb'));
@@ -17,7 +16,6 @@ const reportPage = lazy(() => import('./report'));
 const economyPage = lazy(() => import('./economy'));
 const bkzjPage = lazy(() => import('./dashboard/bk'));
 const OtherPage = lazy(() => import('./other'));
-const AIConfigPage = lazy(() => import('./ai-config'));
 const XuangubaoNewsPage = lazy(() => import('./xuangubao-news'));
 const StockWindVanePage = lazy(() => import('./stock-wind-vane'));
 
@@ -25,32 +23,8 @@ const { Content, Sider } = Layout;
 
 export default function DataCenter({ children }: { children: ReactElement }) {
   const aiChatRef = useRef<AIChatRef>(null);
-  const [configVisible, setConfigVisible] = useState(false);
-  const [configForm] = Form.useForm();
-
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      const msg = event.data;
-      if (msg.command === 'aiConfig' && msg.data) {
-        configForm.setFieldsValue(msg.data);
-      }
-      if (msg.command === 'saveSuccess') {
-        message.success('保存成功');
-        setConfigVisible(false);
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [configForm]);
-
-  const openConfig = () => {
-    setConfigVisible(true);
-    postMessage('getAiConfig');
-  };
-
-  const handleConfigSave = (values: any) => {
-    postMessage('updateAiConfig', values);
-  };
+  const history = useHistory();
+  const openConfig = () => history.push('/settings?tab=ai');
 
   const analyze = (prompt: string) => {
     aiChatRef.current?.analyze(prompt);
@@ -116,9 +90,6 @@ export default function DataCenter({ children }: { children: ReactElement }) {
             <Menu.Item key="economy">
               <Link to="/data-center/economy">宏观数据</Link>
             </Menu.Item>
-            <Menu.Item key="ai-config">
-              <Link to="/data-center/ai-config">AI配置</Link>
-            </Menu.Item>
             <Menu.Item key="other">
               <Link to="/data-center/other">欢迎PR</Link>
             </Menu.Item>
@@ -166,7 +137,7 @@ export default function DataCenter({ children }: { children: ReactElement }) {
             <Route exact path="/data-center/economy" component={economyPage} />
             <Route exact path="/data-center/xuangubao-news" component={XuangubaoNewsPage} />
             <Route exact path="/data-center/stock-wind-vane" component={StockWindVanePage} />
-            <Route exact path="/data-center/ai-config" component={AIConfigPage} />
+            <Redirect exact from="/data-center/ai-config" to="/settings?tab=ai" />
             <Route exact path="/data-center/other" component={OtherPage} />
             <Redirect from="/data-center" to="/data-center/nxfxb"></Redirect>
           </Switch>
@@ -175,37 +146,7 @@ export default function DataCenter({ children }: { children: ReactElement }) {
 
       <AIChat ref={aiChatRef} onConfigClick={openConfig} />
 
-      <Modal
-        title="AI 配置"
-        visible={configVisible}
-        onCancel={() => setConfigVisible(false)}
-        onOk={() => configForm.submit()}
-        destroyOnClose
-      >
-        <Form form={configForm} layout="vertical" onFinish={handleConfigSave}>
-          <Form.Item
-            label="API Key"
-            name="apiKey"
-            rules={[{ required: true, message: '请输入 API Key' }]}
-          >
-            <Input.Password placeholder="请输入 API Key" />
-          </Form.Item>
-          <Form.Item
-            label="Base URL"
-            name="baseUrl"
-            rules={[{ required: true, message: '请输入 Base URL' }]}
-          >
-            <Input placeholder="例如：https://api.openai.com/v1" />
-          </Form.Item>
-          <Form.Item
-            label="模型"
-            name="model"
-            rules={[{ required: true, message: '请输入模型名称' }]}
-          >
-            <Input placeholder="例如：gpt-4o-mini" />
-          </Form.Item>
-        </Form>
-      </Modal>
+
     </AIContext.Provider>
   );
 }

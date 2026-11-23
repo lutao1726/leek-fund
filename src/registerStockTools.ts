@@ -19,6 +19,7 @@ export function registerStockTools(context: ExtensionContext, service: StockServ
   register('openSectorBoards', () => leekCenterView(service, '/sector-boards'));
   register('openMarketCloudMap', () => leekCenterView(service, '/market-map'));
   register('openStockChanges', () => leekCenterView(service, '/stock-changes'));
+  register('openLimitUp', () => leekCenterView(service, '/limit-up'));
   register('openQuoteByCode', async (code: string) => {
     const item = service.stockList.find(stock => stock.info.code === code);
     if (!item?.command?.command || item.type === 'nodata') { window.showInformationMessage('该标的行情暂不可用'); return; }
@@ -58,7 +59,8 @@ export function registerStockTools(context: ExtensionContext, service: StockServ
     if (selected) await workspace.getConfiguration('leek-fund', null).update('stockSort', selected.order, true);
   });
   register('openPortfolio', () => leekCenterView(service, '/portfolio'));
-  register('openResearch', () => leekCenterView(service, '/research'));
+  register('openResearch', (jobId?: string) => leekCenterView(service,
+    typeof jobId === 'string' ? '/research?job=' + encodeURIComponent(jobId) : '/research'));
   register('openDailySummary', () => leekCenterView(service, '/daily-summary'));
   register('openLearning', () => leekCenterView(service, '/learning'));
   register('inspectPortfolio', () => {

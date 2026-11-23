@@ -7,6 +7,8 @@ require.extensions['.ts'] = (module, file) => module._compile(ts.transpileModule
 const market = require('../src/shared/market.ts');
 const { MarketDataService } = require('../src/service/marketData.ts');
 const { layoutMarketMap } = require('../template-packages/leek-center/src/utils/market.ts');
+const { summarizeLimitUp } = require('../template-packages/leek-center/src/utils/limitUp.ts');
+const { watchMatches } = require('../src/shared/researchWatch.ts');
 const tests = []; const test = (name, run) => tests.push([name, run]);
 const signal = () => new AbortController().signal;
 const defer = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { resolve, reject, promise }; };
@@ -15,6 +17,99 @@ const board = (i = 0) => ({ f12: 'BK' + String(1000 + i), f14: '行业' + i, f2:
 const stock = (i = 0) => ({ f12: String(600000 + i), f13: 1, f14: '股票' + i, f2: 10, f3: 0, f6: 1e8, f8: 1, f20: 1e10, f62: -1e6, f124: 1793950770 });
 const envelope = (rows, total = rows.length) => ({ rc: 0, data: { diff: rows, total } });
 
+test('limit-up snapshots use consecutive index sessions and retain the requested historical date', async () => {
+  const calls = [];
+  const row = (c, n, lbc, extra = {}) => ({ c, m: 0, n, lbc, fbt: 92500, lbt: 100000, zbc: 1, amount: 100, ...extra });
+  const service = new MarketDataService(async url => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'web.ifzq.gtimg.cn') {
+      return { code: 0, data: { sh000001: { day: [['2026-11-06'], ['2026-11-09']] } } };
+    }
+    const date = parsed.searchParams.get('date');
+    calls.push(date);
+    const pool = date === '20261106'
+      ? [row('000001', '示例甲', 1), row('000002', '示例乙', 2), row('000003', '*ST示例', 1)]
+      : [row('000001', '示例甲', 2), row('000003', '*ST示例', 2)];
+    return { rc: 0, data: { qdate: 20261109, tc: pool.length, pool } };
+  }, () => Date.parse('2026-11-09T07:30:00Z'));
+  const { data: [currentDate, previousDate] } = await service.limitUpDates(signal());
+  const current = (await service.limitUpPool(currentDate, signal())).data;
+  const previous = (await service.limitUpPool(previousDate, signal())).data;
+  assert.deepEqual(calls, ['20261109', '20261106']);
+  assert.equal(previous.tradeDate, '2026-11-06');
+  assert.equal(current.items[0].firstSeal, '09:25:00');
+  const summary = summarizeLimitUp(current, previous, false);
+  assert.equal(summary.count, 1);
+  assert.equal(summary.reopened, 1);
+  assert.equal(summary.turnover, 100);
+  assert.deepEqual(summary.promotions, [{ from: 1, base: 1, advanced: 1 }, { from: 2, base: 1, advanced: 0 }]);
+  assert.equal(summarizeLimitUp(current, previous, true).promotions[0].base, 2);
+  assert.throws(() => service.limitUpPool('2026-02-30', signal()));
+  service.dispose();
+});
+
+test('limit-up snapshots distinguish empty, incomplete, and unpublished pools', async () => {
+  const { parseLimitUpPool } = require('../src/shared/limitUp.ts');
+  const date = '2026-11-11';
+  const payload = (qdate, tc, pool) => ({ rc: 0, data: { qdate, tc, pool } });
+  const empty = parseLimitUpPool(payload(20261111, 0, null), date);
+  const incomplete = parseLimitUpPool(payload(20261111, 3, [{ c: '000001', m: 0, n: '测试', lbc: 1 }]), date);
+  assert.deepEqual(empty, { tradeDate: date, items: [], partial: false });
+  assert.equal(incomplete.partial, true);
+  assert.equal(summarizeLimitUp(incomplete, empty, false).turnover, undefined);
+  assert.deepEqual(summarizeLimitUp(empty, incomplete, false).promotions, []);
+  assert.throws(() => parseLimitUpPool(payload(20261110, 0, []), date), /有效涨停池/);
+});
+
+test('breadth joins prior-day symbols, counts the final break pool once, and only saves closed snapshots', async () => {
+  let now = Date.parse('2026-11-11T06:55:00Z');
+  let storage = [];
+  const row = (c, n, lbc, zdp) => ({ c, m: 0, n, lbc, zdp });
+  const a = row('000001', '样本甲', 2, 0);
+  const b = row('000002', '样本乙', 1, -5);
+  const st = row('000003', '*ST样本', 1, 5);
+  const other = row('000004', '样本丙', 1, 4);
+  const service = new MarketDataService(async url => {
+    const parsed = new URL(url);
+    const path = parsed.pathname;
+    if (parsed.hostname === 'web.ifzq.gtimg.cn') return {
+      code: 0, data: { sh000001: { day: [['2026-11-10'], ['2026-11-11']] } },
+    };
+    const pool = path === '/getTopicZTPool'
+      ? (parsed.searchParams.get('date') === '20261111' ? [{ ...a, lbc: 3 }, st] : [a, b, st, other])
+      : path === '/getTopicZBPool' ? [a, b]
+        : path === '/getTopicDTPool' ? [] : [a, b, st];
+    if (path === '/getTopicDTPool') assert.equal(parsed.searchParams.get('sort'), 'fund:asc');
+    return { rc: 0, data: { tc: pool.length, qdate: 20261111, pool } };
+  }, () => now);
+  service.initialize({ get: () => storage, update: async (_, rows) => { storage = rows; } });
+  const current = await service.limitMetrics('2026-11-11', '2026-11-10', signal());
+  assert.equal(current.data.closed, false);
+  assert.equal(storage.length, 0);
+  assert.equal(current.data.excludingST.breakRate, 50);
+  assert.equal(current.data.excludingST.limitDown, 0);
+  assert.deepEqual(current.data.excludingST.feedback.all, { mean: -2.5, quoted: 2, total: 3 });
+  assert.deepEqual(current.data.excludingST.feedback.consecutive, { mean: 0, quoted: 1, total: 1 });
+  assert.equal(current.data.includingST.feedback.all.total, 4);
+  now = Date.parse('2026-11-11T07:06:00Z');
+  const closed = await service.limitMetrics('2026-11-11', '2026-11-10', signal(), true);
+  assert.equal(closed.data.closed, true);
+  assert.equal(storage.length, 1);
+  assert.equal((await service.backfillLimitHistory(signal())).rows.length, 1);
+  await assert.rejects(service.limitMetrics('2026-11-11', '2026-11-09', signal()), /相邻交易日/);
+  service.dispose();
+});
+
+test('research watch distinguishes a crossing from an existing level and verifies close thresholds inclusively', () => {
+  const rule = { mode: 'cross', direction: 'up', threshold: 10 };
+  assert.equal(watchMatches(rule, 10), false);
+  assert.equal(watchMatches(rule, 10, 9), true);
+  assert.equal(watchMatches(rule, 11, 10), false);
+  assert.equal(watchMatches({ ...rule, direction: 'down' }, 10, 11), true);
+  assert.equal(watchMatches({ ...rule, mode: 'close' }, 10), true);
+  assert.equal(watchMatches({ ...rule, mode: 'close' }, 9), false);
+});
+
 test('wire normalization preserves zeros, negative flow, Beijing prefixes and source times', () => {
   const result = market.parseBoard(board(), 'industry');
   assert.equal(result.percent, 0); assert.equal(result.netInflow, -2e8); assert.equal(result.quoteTime, '2026-11-06T07:39:30.000Z');
@@ -22,6 +117,84 @@ test('wire normalization preserves zeros, negative flow, Beijing prefixes and so
   assert.equal(market.stockCode('000001', null), undefined);
   assert.equal(market.marketNumber('-'), undefined); assert.equal(market.marketNumber(''), undefined);
   assert.equal(market.parseStock({ ...stock(), f13: 116 }), undefined);
+});
+
+test('the Beijing cloud scope isolates Beijing listings and preserves market-cap pagination', async () => {
+  const service = new MarketDataService(async url => {
+    const query = new URL(url).searchParams;
+    assert.equal(query.get('fs'), 'm:0+t:81+s:2048');
+    assert.equal(query.get('fid'), 'f20');
+    assert.equal(query.get('pn'), '2');
+    return envelope([{ ...stock(), f12: '920085', f13: 0 }], 365);
+  });
+  try {
+    const { data } = await service.universe('beijing', 2, signal());
+    assert.equal(data.items[0].code, 'bj920085');
+    assert.equal(data.total, 365);
+    assert.equal(data.page, 2);
+  } finally {
+    service.dispose();
+  }
+});
+
+test('a reset mid-pagination reloads boards from one data-center snapshot and normalizes raw units', async () => {
+  const attempts = [];
+  const service = new MarketDataService(async url => {
+    const parsed = new URL(url);
+    attempts.push(parsed.hostname);
+    if (parsed.hostname === 'push2.eastmoney.com') {
+      if (parsed.searchParams.get('pn') === '1') return envelope([board(9)], 101);
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    }
+    assert.equal(parsed.pathname, '/dataapi/bkzj/getbkzj');
+    assert.equal(parsed.searchParams.get('code'), 'm:90+t:2+f:!50');
+    assert.equal(parsed.searchParams.get('key').split(',')[0], 'f3');
+    return envelope([{ ...board(1), f1: 2, f2: 418205, f3: -125, f8: 326, f22: 16 }]);
+  });
+  try {
+    const { data } = await service.boards('industry', signal());
+    assert.deepEqual(attempts, ['push2.eastmoney.com', 'push2.eastmoney.com', 'data.eastmoney.com']);
+    assert.equal(data.partial, false);
+    assert.deepEqual(data.items.map(row => row.code), ['BK1001']);
+    assert.equal(data.items[0].price, 4182.05);
+    assert.equal(data.items[0].percent, -1.25);
+    assert.equal(data.items[0].turnoverRate, 3.26);
+    assert.equal(data.items[0].speed, 0.16);
+    assert.equal(data.items[0].marketCap, 1e10);
+  } finally {
+    service.dispose();
+  }
+});
+
+test('backup stock lists use the vendor ranking and paginate only the rows actually available', async () => {
+  let primaryCalls = 0;
+  let backupCalls = 0;
+  const service = new MarketDataService(async url => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'push2.eastmoney.com') {
+      primaryCalls++;
+      throw new Error('socket hang up');
+    }
+    backupCalls++;
+    assert.equal(parsed.searchParams.get('key').split(',')[0], 'f20');
+    return envelope(Array.from({ length: 600 }, (_, i) => ({ ...stock(i), f1: 2, f2: 1000, f3: 150 })), 5900);
+  });
+  try {
+    const first = await service.universe('all', 1, signal());
+    const second = await service.universe('all', 2, signal());
+    const beyond = await service.universe('all', 20, signal());
+    assert.equal(primaryCalls, 1);
+    assert.equal(backupCalls, 1);
+    assert.equal(first.data.availableTotal, 600);
+    assert.equal(first.data.total, 5900);
+    assert.equal(first.data.partial, true);
+    assert.equal(second.data.items[0].code, 'sh600100');
+    assert.equal(second.data.items[0].percent, 1.5);
+    assert.equal(beyond.data.page, 6);
+    assert.equal(beyond.data.items[0].code, 'sh600500');
+  } finally {
+    service.dispose();
+  }
 });
 test('vendor envelopes distinguish empty markets, malformed payloads and keyed rows', () => {
   assert.deepEqual(market.vendorRows({ rc: 0, data: { total: 0, diff: null } }).rows, []);

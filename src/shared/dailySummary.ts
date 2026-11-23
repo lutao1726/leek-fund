@@ -1,6 +1,6 @@
 import { calculatePortfolio, Currency, currencyOf, equityCode, Position, PortfolioTotal } from './portfolio';
 import { calculateExposure, CurrencyExposure, ResearchJob, ResearchStatus, researchActive } from './research';
-import { normalizeNews, plainText } from './presentation';
+import { NewsSource, normalizeNews, plainText } from './presentation';
 import { numericAmount } from './watchlist';
 
 export interface SummaryQuote {
@@ -18,7 +18,7 @@ export interface SummaryRow {
   quoteTime?: string; quoteDate?: string; industry?: string; latestReport?: SummaryReport; latestAttempt?: SummaryAttempt;
 }
 export interface SummaryNews {
-  id: string; source: 'xgb' | 'jin10'; text: string; time: number; date?: string; receivedAt?: number;
+  id: string; source: NewsSource; text: string; time: number; date?: string; receivedAt?: number;
   matches: { code: string; name: string; held: boolean; reason: string }[];
 }
 export interface SummaryCurrency extends PortfolioTotal {

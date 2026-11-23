@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 import { EventEmitter } from 'events';
 import OpenAI from 'openai';
+import { parseAiKeys, requestWithAiKeys } from '../shared/aiKeys';
 import { ExtensionContext, Uri, workspace } from 'vscode';
 import StockService from '../explorer/stockService';
 import { equityCode, Position } from '../shared/portfolio';
@@ -65,7 +66,7 @@ export class ResearchService {
   private config() {
     const config = workspace.getConfiguration('leek-fund', null);
     const ai = config.get<{ apiKey: string; baseUrl: string; model: string }>('aiConfig');
-    if (!ai?.apiKey?.trim() || !ai.baseUrl?.trim() || !ai.model?.trim()) throw new Error('请先在 AI 配置中填写 API Key、Base URL 和模型');
+    if (!ai || !parseAiKeys(ai.apiKey).length || !ai.baseUrl?.trim() || !ai.model?.trim()) throw new Error('请先在 AI 配置中填写 API Key、Base URL 和模型');
     return { ...ai, range: config.get<string>('aiStockHistoryRange', '3m') };
   }
 
@@ -177,11 +178,12 @@ export class ResearchService {
   private async generate(job: ResearchJob, prompt: string, signal: AbortSignal): Promise<ResearchBody> {
     throwIfCancelled(signal);
     const config = this.config();
-    const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseUrl, timeout: 120000, maxRetries: 0 });
     let completion;
     try {
-      completion = await client.chat.completions.create({ model: job.model,
-        messages: [{ role: 'system', content: reportInstruction }, { role: 'user', content: prompt }], max_tokens: 4000, temperature: 0.2 }, { signal });
+      completion = await requestWithAiKeys(parseAiKeys(config.apiKey), apiKey => new OpenAI({
+        apiKey, baseURL: config.baseUrl, timeout: 120000, maxRetries: 0,
+      }).chat.completions.create({ model: job.model,
+        messages: [{ role: 'system', content: reportInstruction }, { role: 'user', content: prompt }], max_tokens: 4000, temperature: 0.2 }, { signal }), signal);
     } catch (error) {
       throwIfCancelled(signal);
       const status = (error as { status?: number }).status;

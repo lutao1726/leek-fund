@@ -378,6 +378,11 @@
         "icon": "$(pulse)"
       },
       {
+        "command": "leek-fund.openLimitUp",
+        "title": "LeekFund: 短线连板",
+        "icon": "$(graph-line)"
+      },
+      {
         "command": "leek-fund.openAgent",
         "title": "LeekFund: 打开 LeekAgent",
         "icon": "$(sparkle)"
@@ -816,7 +821,7 @@
             "baseUrl": "",
             "model": ""
           },
-          "description": "AI助手配置（OpenAI API密钥、基础URL和模型名称）"
+          "description": "AI 助手配置。apiKey 支持用英文逗号分隔多个密钥，请求时随机选用，失败后最多换密钥重试 3 次。"
         },
         "leek-fund.aiStockHistoryRange": {
           "type": "string",
