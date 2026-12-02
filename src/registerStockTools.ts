@@ -17,6 +17,7 @@ export function registerStockTools(context: ExtensionContext, service: StockServ
   const groupName = (value = '') => window.showInputBox({ title: '股票分组名称', value, validateInput: name => !name.trim() || name.trim().length > 40 ? '请输入 1～40 个字符' : undefined });
   register('openPresentationSettings', () => leekCenterView(service, '/settings'));
   register('openSectorBoards', () => leekCenterView(service, '/sector-boards'));
+  register('openMarketOverview', () => leekCenterView(service, '/market-overview'));
   register('openMarketCloudMap', () => leekCenterView(service, '/market-map'));
   register('openStockChanges', () => leekCenterView(service, '/stock-changes'));
   register('openLimitUp', () => leekCenterView(service, '/limit-up'));

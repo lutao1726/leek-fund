@@ -8,4 +8,10 @@ Cookie 配置入口：栏目标题的钥匙按钮，或命令面板中的 `Leek:
 
 此次修复包括：等待匿名 Cookie 初始化、读取已有 Cookie 设置、设置请求超时、处理无 Cookie 响应、避免输出含凭据的完整请求错误，以及接口失败时保留关注用户并说明原因。登录状态、网络及雪球接口限制仍会影响访问；网页正常显示不代表插件的独立请求已获得登录授权。
 
+作者复盘同步和侧栏动态共用时间线请求。请求使用固定浏览器标识、JSON Accept 和雪球 Referer；初始化 Cookie 时使用相同浏览器标识。当前 Axios 0.19 的 Node 适配器只解压 gzip/deflate，因此请求不声明 Brotli（br），避免 HTTP 200 的压缩响应被当作无效文章列表。
+
+错误提示分别标明 HTTP 状态、请求超时、域名解析失败、非 JSON 登录/验证页面、业务错误码和文章列表格式异常。业务错误只显示格式合法的数字错误码，不透传上游错误正文或请求配置。作者逐个失败仍保留同步结果，不能将失败解释为作者没有文章。
+
+`node scripts/test-xueqiu-transport.js` 使用本地 HTTP 服务和实际安装的 Axios，复现旧 Brotli 响应无法解码的问题，并验证 gzip 响应解码、固定请求头和 Cookie 传递。此检查不使用真实登录 Cookie，不代表用户账号已恢复访问。
+
 验证：`node scripts/test-xueqiu-news.js`、`npm run test:core`、`npm run check`。匿名实测中，当前环境访问雪球首页和旧动态接口均返回 HTTP 410；尚未使用真实登录 Cookie 验证动态加载。

@@ -80,7 +80,7 @@ const AIConfig: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
             label="A股AI分析历史长度"
             name="aiStockHistoryRange"
             rules={[{ required: true, message: '请选择历史长度' }]}
-            extra="选择用于AI分析的复权日线数据历史长度"
+            extra="选择用于 AI 分析的历史日线区间，复权口径以实际来源标识为准"
           >
             <Select placeholder="请选择历史长度">
               <Select.Option value="1y">1年</Select.Option>

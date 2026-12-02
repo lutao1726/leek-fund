@@ -14,4 +14,4 @@
 
 验证：`npm run check`、`npm run test:summary`；前端运行 `npm test -- --watchAll=false --runInBand --runTestsByPath src/view/daily-summary.test.tsx`。
 
-此阶段交付今日摘要。自动条件核验、报告差异比较和完整题材关联属于后续功能。
+今日摘要可跳转研究报告及观察条件。个股历史差异比较可在 AI 研究页进入，详见 [研究说明](./ai-research-v1.md)；摘要本身不执行报告比较或完整题材关联。

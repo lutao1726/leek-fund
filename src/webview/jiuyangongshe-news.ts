@@ -13,6 +13,7 @@ async function getJYGTokenFromETag(): Promise<string> {
     const url = 'https://hm.baidu.com/hm.js?58aa18061df7855800f2a1b32d6da7f4';
     const res = await axios.get(url, {
       responseType: 'text',
+      timeout: 15000,
       headers: {
         Cookie: 'HMACCOUNT=50E5CAF378DF1999; HMACCOUNT_BFESS=50E5CAF378DF1999',
         Referer: 'https://www.jiuyangongshe.com/',

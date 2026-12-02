@@ -4,6 +4,7 @@ export interface MarketStock {
   code: string; name: string; price?: number; percent?: number; turnover?: number;
   marketCap?: number; netInflow?: number; turnoverRate?: number; quoteTime?: string;
 }
+export interface MarketIndices { items: MarketStock[]; missingCodes: string[]; source?: string; notes?: string[] }
 export interface SectorBoard {
   code: string; name: string; kind: BoardKind; price?: number; percent?: number;
   turnoverRate?: number; marketCap?: number; netInflow?: number; speed?: number;

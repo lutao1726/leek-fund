@@ -9,6 +9,7 @@ const { MarketDataService } = require('../src/service/marketData.ts');
 const { layoutMarketMap } = require('../template-packages/leek-center/src/utils/market.ts');
 const { summarizeLimitUp } = require('../template-packages/leek-center/src/utils/limitUp.ts');
 const { watchMatches } = require('../src/shared/researchWatch.ts');
+const { sectorBreadth, closedSectorSnapshot, buildSectorRadar } = require('../src/shared/sectorRadar.ts');
 const tests = []; const test = (name, run) => tests.push([name, run]);
 const signal = () => new AbortController().signal;
 const defer = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { resolve, reject, promise }; };
@@ -247,6 +248,40 @@ test('failures retain the original snapshot timestamp and mark it stale', async 
   assert.equal(fallback.stale, true); assert.equal(fallback.fetchedAt, first.fetchedAt); assert.equal(fallback.error, 'source offline');
   await assert.rejects(service.members('BK0476', 1, signal())); service.dispose();
 });
+
+test('failed refreshes retain stale status and briefly coalesce sequential retries without delaying explicit refresh', async () => {
+  let clock = 100000; let calls = 0; let fail = false;
+  const service = new MarketDataService(async () => {
+    calls++;
+    if (fail) throw new Error('source offline');
+    return envelope([stock()]);
+  }, () => clock);
+  try {
+    const first = await service.members('BK0475', 1, signal());
+    fail = true;
+    const fallback = await service.members('BK0475', 1, signal(), true);
+    assert.equal(await service.members('BK0475', 1, signal()), fallback);
+    assert.equal(fallback.stale, true);
+    assert.equal(fallback.fetchedAt, first.fetchedAt);
+    assert.equal(calls, 2);
+    clock += 4999;
+    assert.equal((await service.members('BK0475', 1, signal())).stale, true);
+    assert.equal(calls, 2);
+    clock++;
+    const retry = await service.members('BK0475', 1, signal());
+    assert.equal(retry.stale, true);
+    assert.equal(retry.fetchedAt, first.fetchedAt);
+    assert.equal(calls, 3);
+    assert.equal(await service.members('BK0475', 1, signal()), retry);
+    assert.equal(calls, 3);
+    fail = false;
+    const recovered = await service.members('BK0475', 1, signal(), true);
+    assert.equal(calls, 4);
+    assert.equal(recovered.stale, false);
+    assert.equal(recovered.error, undefined);
+    assert.notEqual(recovered.fetchedAt, first.fetchedAt);
+  } finally { service.dispose(); }
+});
 test('one board category failure yields a labelled partial overview instead of discarding the other category', async () => {
   const service = new MarketDataService(async url => {
     if (new URL(url).searchParams.get('fs').includes('t:3')) throw new Error('concept offline');
@@ -291,6 +326,7 @@ test('input validation rejects injection, non-A stocks, invalid pages and protot
   const service = new MarketDataService(async () => { throw new Error('must not request'); });
   assert.throws(() => service.members('BK0475&fs=bad', 1, signal()));
   assert.throws(() => service.profile('hk00700', signal()));
+  for (const code of ['sh000001', 'sz399001', 'sh510300', 'sz159915', 'sz600519']) assert.throws(() => service.profile(code, signal()), /指数、基金/);
   assert.throws(() => service.leaders(0, signal())); assert.throws(() => service.leaders(1.5, signal()));
   assert.throws(() => service.universe('toString', 1, signal())); service.dispose();
 });
@@ -341,6 +377,177 @@ test('rapid channel replacement does not exhaust the per-panel request budget', 
   waits.forEach(wait => wait.resolve(envelope([stock()]))); await Promise.all(requests);
   assert.equal(f.sent.some(message => message.data?.error?.includes('过多')), false);
   assert.equal(f.sent.filter(message => message.command === 'marketReply').length, 1); f.bridge.dispose(); service.dispose();
+});
+
+const radarNow = Date.parse('2026-11-11T15:06:00+08:00');
+const radarBoard = extra => ({ code: 'BK1000', name: '测试行业', kind: 'industry', percent: 1, rising: 6, falling: 4, quoteTime: '2026-11-11T07:00:00Z', ...extra });
+const radarOverview = extra => ({ industry: [radarBoard({})], concept: [], errors: [], partial: false, ...extra });
+const radarSnapshot = (tradeDate, percent) => ({ tradeDate, capturedAt: tradeDate + 'T07:06:00Z', boards: [radarBoard({ percent })] });
+
+test('sector breadth excludes unknown and flat-only samples and preserves true zero breadth', () => {
+  assert.equal(sectorBreadth(radarBoard({})), 60);
+  assert.equal(sectorBreadth(radarBoard({ rising: 0 })), 0);
+  for (const change of [{ rising: undefined }, { falling: -1 }, { rising: 1.5 }, { rising: 0, falling: 0 }]) assert.equal(sectorBreadth(radarBoard(change)), undefined);
+});
+
+test('sector snapshots require complete same-date closing quotes and never capture intraday or future data', () => {
+  const dates = ['2026-11-11', '2026-11-10'];
+  const complete = closedSectorSnapshot(radarOverview(), dates, radarNow);
+  assert.equal(complete.tradeDate, '2026-11-11'); assert.equal(complete.boards.length, 1);
+  assert.equal(closedSectorSnapshot(radarOverview(), dates, radarNow - 10 * 60000), undefined);
+  for (const change of [{ quoteTime: undefined }, { quoteTime: '2026-11-10T07:00:00Z' }, { quoteTime: '2026-11-11T06:59:00Z' }, { quoteTime: '2026-11-11T08:00:00Z' }, { percent: undefined }]) {
+    assert.equal(closedSectorSnapshot(radarOverview({ industry: [radarBoard(change)] }), dates, radarNow), undefined);
+  }
+  assert.equal(closedSectorSnapshot(radarOverview({ partial: true }), dates, radarNow), undefined);
+  assert.equal(closedSectorSnapshot(radarOverview({ errors: ['概念缺失'] }), dates, radarNow), undefined);
+});
+
+test('sector continuity follows trading sessions across weekends, stops on gaps and never treats live gains as closed gains', () => {
+  const dates = ['2026-11-11', '2026-11-10', '2026-11-09', '2026-11-06'];
+  const history = [radarSnapshot(dates[0], 1), radarSnapshot(dates[1], 2), radarSnapshot(dates[2], 3), radarSnapshot(dates[3], -1)];
+  const before = JSON.stringify(history);
+  let row = buildSectorRadar(radarOverview(), history, dates, radarNow).rows[0];
+  assert.equal(row.positiveDays, 3); assert.equal(row.incompleteStreak, false);
+  row = buildSectorRadar(radarOverview(), history.filter(item => item.tradeDate !== dates[1]), dates, radarNow).rows[0];
+  assert.equal(row.positiveDays, 1); assert.equal(row.incompleteStreak, true); assert.equal(row.history[1].percent, undefined);
+  row = buildSectorRadar(radarOverview(), history.slice(1), dates, radarNow).rows[0]; assert.equal(row.positiveDays, undefined);
+  row = buildSectorRadar(radarOverview(), history.slice(1), dates, radarNow - 3600000).rows[0]; assert.equal(row.positiveDays, 2);
+  assert.equal(JSON.stringify(history), before);
+});
+
+test('sector zero breaks a streak and industry/concept identities never mix', () => {
+  const overview = radarOverview({ concept: [radarBoard({ kind: 'concept' })] });
+  const row = buildSectorRadar(overview, [radarSnapshot('2026-11-11', 0)], ['2026-11-11'], radarNow).rows;
+  assert.equal(row[0].positiveDays, 0); assert.equal(row[0].incompleteStreak, false); assert.equal(row[1].positiveDays, undefined);
+});
+
+function radarService() {
+  const saved = new Map(); let now = radarNow, overview = radarOverview(), stale = false, calendarStale = false, failSave = false, writes = 0;
+  const service = new MarketDataService(async () => { throw new Error('unexpected network'); }, () => now);
+  service.initialize({ get: (key, fallback) => saved.get(key) || fallback, update: async (key, value) => { writes++; if (failSave) throw new Error('disk'); saved.set(key, value); } });
+  service.overview = async () => ({ data: overview, stale, fetchedAt: new Date(now).toISOString() });
+  service.limitUpDates = async () => ({ data: ['2026-11-11', '2026-11-10'], stale: calendarStale });
+  return { service, saved, get writes() { return writes; }, setOverview: value => { overview = value; }, setStale: value => { stale = value; }, setCalendarStale: value => { calendarStale = value; }, setFailSave: value => { failSave = value; }, setNow: value => { now = value; } };
+}
+
+test('sector radar persists daily snapshots, coalesces readers and avoids rewriting unchanged closing data', async () => {
+  const h = radarService();
+  const values = await Promise.all([h.service.sectorRadar(signal()), h.service.sectorRadar(signal())]);
+  assert.equal(h.writes, 1); assert.equal(values[0].data.radar.rows[0].positiveDays, 1);
+  assert.deepEqual(h.saved.get('sectorHistory.v1').map(item => item.tradeDate), ['2026-11-11']);
+  h.setNow(radarNow + 60000); await h.service.sectorRadar(signal(), true); assert.equal(h.writes, 1);
+  h.setOverview(radarOverview({ industry: [radarBoard({ percent: 2 })] })); h.setNow(radarNow + 120000);
+  await h.service.sectorRadar(signal(), true); assert.equal(h.writes, 2); assert.equal(h.saved.get('sectorHistory.v1').length, 1);
+  h.service.dispose();
+});
+
+test('stale or partial sector refreshes preserve valid history and missing calendars suppress continuity', async () => {
+  const h = radarService(); await h.service.sectorRadar(signal()); const original = JSON.stringify(h.saved.get('sectorHistory.v1'));
+  h.setNow(radarNow + 60000); h.setStale(true); h.setOverview(radarOverview({ industry: [radarBoard({ percent: -9 })] }));
+  assert.equal((await h.service.sectorRadar(signal(), true)).stale, true); assert.equal(h.writes, 1);
+  h.setStale(false); h.setOverview(radarOverview({ partial: true })); await h.service.sectorRadar(signal(), true); assert.equal(h.writes, 1);
+  h.setCalendarStale(true); const value = await h.service.sectorRadar(signal(), true);
+  assert.equal(value.data.radar.rows[0].positiveDays, undefined); assert.equal(value.stale, true);
+  assert.equal(JSON.stringify(h.saved.get('sectorHistory.v1')), original); h.service.dispose();
+});
+
+test('sector history persistence failures retain current breadth and display a storage limitation', async () => {
+  const h = radarService(); h.setFailSave(true); const value = await h.service.sectorRadar(signal());
+  assert.equal(value.data.radar.rows[0].breadthPercent, 60); assert.equal(value.data.radar.rows[0].positiveDays, undefined);
+  assert(value.data.radar.notes.some(note => note.includes('保存失败'))); h.service.dispose();
+});
+
+test('cancelled radar queries cannot persist delayed upstream snapshots', async () => {
+  const h = radarService(); const gate = defer(); h.service.overview = () => gate.promise;
+  const controller = new AbortController(); const pending = h.service.sectorRadar(controller.signal); await tick(); controller.abort();
+  await assert.rejects(pending, /取消/); gate.resolve({ data: radarOverview(), stale: false }); await tick();
+  assert.equal(h.writes, 0); h.service.dispose();
+});
+
+test('index quotes whitelist exchange identities, preserve missing data and share cache without overlapping requests', async () => {
+  let calls = 0; const gate = defer(); let fail = false;
+  const rows = [
+    { f12: '000001', f13: 1, f14: '上证指数', f2: 3000, f3: 0, f124: 1796000000 },
+    { f12: '399001', f13: 0, f14: '深证成指', f2: 10000, f3: '-', f124: 1796000001 },
+    { f12: '399006', f13: 0, f14: '创业板指', f2: 2000, f3: 1, f124: '-' },
+    { f12: '600519', f13: 1, f14: '非目标股票', f2: 1000, f124: 1796000002 },
+  ];
+  const service = new MarketDataService(async url => {
+    calls++; const query = new URL(url).searchParams;
+    assert.equal(query.get('secids'), '1.000001,0.399001,0.399006,1.000688'); assert.equal(query.get('fltt'), '2');
+    if (fail) throw new Error('offline'); await gate.promise; return envelope(rows);
+  });
+  const a = service.indices(signal()), b = service.indices(signal()); gate.resolve();
+  const [first, second] = await Promise.all([a, b]); assert.equal(calls, 1);
+  assert.deepEqual(first.data.items.map(item => item.code), ['sh000001', 'sz399001', 'sz399006']);
+  assert.deepEqual(first.data.missingCodes, ['sh000688']); assert.equal(first.data.items[0].percent, 0);
+  assert.equal(first.data.items[1].percent, undefined); assert.equal(first.asOf, undefined);
+  assert.equal(second.fetchedAt, first.fetchedAt); await service.indices(signal()); assert.equal(calls, 1);
+  fail = true; const fallback = await service.indices(signal(), true); assert.equal(fallback.stale, true);
+  assert.equal(fallback.fetchedAt, first.fetchedAt); assert.match(fallback.error, /offline/); service.dispose();
+});
+
+test('ambiguous, invalid and wrong-exchange index rows never fabricate missing quotes', async () => {
+  let rows = [
+    { f12: '000001', f13: 1, f14: '指数一', f2: 3000 }, { f12: '000001', f13: 1, f14: '重复指数', f2: 3100 },
+    { f12: '399001', f13: 1, f14: '错误交易所', f2: 10000 },
+    { f12: '399006', f13: 0, f14: '无报价', f2: '-' }, { f12: '000688', f13: 1, f14: '科创50', f2: 900 },
+  ];
+  const service = new MarketDataService(async () => envelope(rows)); const result = await service.indices(signal());
+  assert.deepEqual(result.data.items.map(item => item.code), ['sh000688']);
+  assert.deepEqual(result.data.missingCodes, ['sh000001', 'sz399001', 'sz399006']); service.dispose();
+  const empty = new MarketDataService(async () => envelope([]));
+  await assert.rejects(empty.indices(signal()), /可核对/); empty.dispose();
+});
+
+test('discovery combines only known data and retains incomplete streaks as lower bounds', () => {
+  const { discoverBoards } = require('../template-packages/leek-center/src/utils/marketDiscovery.ts');
+  const boards = [
+    { code: 'BK1000', name: '扩散', kind: 'industry', percent: 2, netInflow: 100 },
+    { code: 'BK1001', name: '背离', kind: 'industry', percent: 3, netInflow: -100 },
+    { code: 'BK1002', name: '缺数据', kind: 'industry' },
+  ];
+  const data = { industry: boards, concept: [], radar: { closedDate: '2026-11-30', rows: [
+    { code: 'BK1000', kind: 'industry', breadthPercent: 60, positiveDays: 2, incompleteStreak: true },
+    { code: 'BK1001', kind: 'industry', breadthPercent: 70, positiveDays: 1, incompleteStreak: false },
+  ] } };
+  const original = JSON.stringify(data);
+  assert.deepEqual(discoverBoards(data, 'industry', 'expanding', 'percent').rows.map(row => row.board.code), ['BK1000']);
+  assert.deepEqual(discoverBoards(data, 'industry', 'diverging', 'percent').rows.map(row => row.board.code), ['BK1001']);
+  assert.equal(discoverBoards(data, 'industry', 'persistent', 'streak').rows[0].metric.incompleteStreak, true);
+  assert.equal(discoverBoards(data, 'industry', 'all', 'percent', []).matched, 0);
+  assert.equal(discoverBoards(data, 'industry', 'all', 'flow').rows[2].board.code, 'BK1002');
+  assert.equal(JSON.stringify(data), original);
+  delete data.radar.closedDate; assert.equal(discoverBoards(data, 'industry', 'persistent', 'streak').matched, 0);
+});
+
+test('indices switch whole providers with verified Tencent identities and preserve zero percent and source dates', async () => {
+  let calls = 0;
+  const service = new MarketDataService(async url => {
+    calls++; const parsed = new URL(url);
+    if (parsed.hostname.includes('eastmoney')) throw new Error('socket hang up');
+    const code = parsed.searchParams.get('code'); const quote = [];
+    quote[1] = '备用指数'; quote[2] = code === 'sh000688' ? 'wrong' : code.slice(2); quote[3] = '3000';
+    quote[30] = code === 'sz399006' ? '20260230150000' : '20261130150000'; quote[32] = '0';
+    return { code: 0, data: { [code]: { qt: { [code]: quote } } } };
+  });
+  const [a, b] = await Promise.all([service.indices(signal()), service.indices(signal())]);
+  assert.equal(calls, 5); assert.equal(a.data.source, '腾讯财经（备用）'); assert(a.data.notes[0].includes('未合并'));
+  assert.equal(a.data.items.length, 3); assert.equal(a.data.items[0].percent, 0);
+  assert.equal(a.data.items[0].quoteTime, '2026-11-30T07:00:00.000Z');
+  assert.equal(a.data.items[2].quoteTime, undefined); assert.equal(a.asOf, undefined);
+  assert.deepEqual(a.data.missingCodes, ['sh000688']); assert.equal(a.fetchedAt, b.fetchedAt); service.dispose();
+});
+
+test('partial primary indices remain a single-provider snapshot and cancellation prevents backup requests', async () => {
+  let calls = 0;
+  const partial = new MarketDataService(async () => { calls++; return envelope([{ f12: '000001', f13: 1, f14: '上证指数', f2: 3000 }]); });
+  const result = await partial.indices(signal()); assert.equal(calls, 1); assert.equal(result.data.source, '东方财富');
+  assert.equal(result.data.missingCodes.length, 3); partial.dispose();
+  const gate = defer(); calls = 0; const cancelled = new MarketDataService(async () => { calls++; return gate.promise; });
+  const controller = new AbortController(); const pending = cancelled.indices(controller.signal);
+  const rejected = assert.rejects(pending, /取消/); controller.abort(); await rejected;
+  gate.reject(new Error('late failure')); await tick(); assert.equal(calls, 1); cancelled.dispose();
 });
 
 (async () => { let failed = 0; for (const [name, run] of tests) { try { await run(); console.log('PASS ' + name); } catch (error) { failed++; console.error('FAIL ' + name + '\n' + error.stack); } } console.log(`${tests.length - failed}/${tests.length} market tests passed`); process.exitCode = failed ? 1 : 0; })();

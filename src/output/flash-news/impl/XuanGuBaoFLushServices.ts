@@ -1,8 +1,7 @@
 import FlashNewsDaemon from '../FlashNewsDaemon';
 import NewsFlushServiceAbstractClass from '../NewsFlushServiceAbstractClass';
-import axios from 'axios';
+import axios, { CancelTokenSource } from 'axios';
 import { formatDateTime } from '../../../shared/utils';
-import { workspace } from 'vscode';
 import { getXuanGuBaoIvankaToken } from '../../../shared/xgbAuth';
 
 type XuanGuBaoMessage = {
@@ -15,8 +14,12 @@ type XuanGuBaoMessage = {
 };
 
 const NEWS_FLASH_URL = 'https://baoer-api.xuangubao.com.cn/api/v6/message/newsflash';
+const POLL_INTERVAL = 10_000;
 
 export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass {
+  private request: CancelTokenSource | undefined;
+  private readonly seen = new Set<number>();
+  private failures = 0;
   isStop: boolean = false;
   subjectIds: number[] = [9, 10, 723, 35, 469];
   lastestId: number = -1;
@@ -29,9 +32,11 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
   }
   async polling() {
     if (this.isStop) return;
-    let nextDelay = 10000;
+    let nextDelay = POLL_INTERVAL;
+    let request: CancelTokenSource | undefined;
     try {
       const ivankaToken = await getXuanGuBaoIvankaToken();
+      if (this.isStop) return;
       const headers: any = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         'Accept': 'application/json, text/plain, */*',
@@ -44,6 +49,8 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
         headers['x-ivanka-token'] = ivankaToken;
       }
 
+      request = axios.CancelToken.source();
+      this.request = request;
       const res = await axios.get(NEWS_FLASH_URL, {
         params: {
           limit: 40,
@@ -53,35 +60,36 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
         },
         headers,
         timeout: 10000,
+        cancelToken: request.token,
       });
+      if (this.isStop) return;
       const { data } = res;
-      if (data.code === 20000) {
-        const { messages = [], next_cursor } = data.data;
-
-        if (this.next_cursor === next_cursor) return;
-        this.next_cursor = next_cursor;
-
-        if ((messages as XuanGuBaoMessage[]).length) {
-          const tempArr: XuanGuBaoMessage[] = [];
-          let _lastestId = messages[0].id;
-          messages.every((msg: XuanGuBaoMessage) => {
-            if (msg.id !== this.lastestId) {
-              // this._print(msg);
-              tempArr.push(msg);
-              return true;
-            }
-          });
-
-          // 输出需要反转一下时间轴
-          tempArr.reverse().forEach((msg) => this._print(msg));
-
-          this.lastestId = _lastestId;
-        }
+      if (data?.code !== 20000 || !Array.isArray(data.data?.messages)) {
+        throw new Error('Unexpected newsflash response');
       }
+      const messages: XuanGuBaoMessage[] = data.data.messages.filter((msg: any) =>
+        msg && Number.isSafeInteger(msg.id) && msg.id > 0 &&
+        Number.isSafeInteger(msg.created_at) && msg.created_at > 0 &&
+        typeof msg.title === 'string' && typeof msg.summary === 'string' &&
+        (msg.title.trim() || msg.summary.trim()));
+      // A pagination cursor does not identify a live snapshot. Inspect every ID,
+      // even when the upstream cursor is absent or unchanged.
+      messages.sort((left, right) => left.created_at - right.created_at || left.id - right.id);
+      for (const msg of messages) {
+        if (this.seen.has(msg.id)) continue;
+        this._print(msg);
+        this.seen.add(msg.id);
+        if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value!);
+      }
+      if (messages.length) this.lastestId = messages[messages.length - 1].id;
+      this.next_cursor = typeof data.data.next_cursor === 'string' ? data.data.next_cursor : '';
+      this.failures = 0;
     } catch (err) {
-      console.error(err);
-      nextDelay = 5000;
+      if (!this.isStop) console.warn('选股宝快讯获取失败', err instanceof Error ? err.message : '未知错误');
+      this.failures = Math.min(this.failures + 1, 5);
+      nextDelay = Math.min(POLL_INTERVAL * 2 ** this.failures, 300_000);
     } finally {
+      if (this.request === request) this.request = undefined;
       if (!this.isStop) this.pollingTimer = setTimeout(this.polling.bind(this), nextDelay);
     }
   }
@@ -89,12 +97,12 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
     // let content = `${msg.title}`;
     let impact = '';
     let bkjStr = '';
-    if (msg.impact !== 0) {
+    if (typeof msg.impact === 'number' && msg.impact !== 0) {
       impact = msg.impact === 1 ? '【利多 🚀️ 】' : '【利空 🍜️ 】';
     }
 
-    if (msg.bkj_infos?.length) {
-      bkjStr = `相关板块：${msg.bkj_infos.map((bkj) => `[${bkj.name}]`).join(' - ')}\r\n`;
+    if (Array.isArray(msg.bkj_infos) && msg.bkj_infos.length) {
+      bkjStr = `相关板块：${msg.bkj_infos.filter(bkj => bkj && typeof bkj.name === 'string').map((bkj) => `[${bkj.name}]`).join(' - ')}\r\n`;
     }
 
     this.print(
@@ -110,7 +118,10 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
   }
   destroy(): void {
     console.log('销毁 选股宝快讯 服务');
-    this.pollingTimer && clearTimeout(this.pollingTimer);
     this.isStop = true;
+    this.pollingTimer && clearTimeout(this.pollingTimer);
+    this.pollingTimer = undefined;
+    this.request?.cancel();
+    this.request = undefined;
   }
 }

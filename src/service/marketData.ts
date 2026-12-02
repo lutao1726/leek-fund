@@ -1,6 +1,9 @@
 import { get } from 'https';
 import { closeCutoff, isTradeDate, limitBreadth, LimitSnapshot, LimitUpPool, parseLimitMembers, parseLimitUpPool, shanghaiDate } from '../shared/limitUp';
 import { assertBoard, assertStock, BoardKind, BoardOverview, CHANGE_TYPES, MarketPage, MarketResult, MarketStock, marketNumber, marketTime, parseBoard, parseChanges, parseStock, SectorBoard, stockCode, StockChange, StockProfile, StockScope, vendorRows } from '../shared/market';
+import { buildSectorRadar, closedSectorSnapshot, RadarOverview, SectorSnapshot } from '../shared/sectorRadar';
+import type { MarketIndices } from '../shared/market';
+import { assertMainlandStock } from '../shared/stockInformation';
 
 export type MarketTransport = (url: string, signal: AbortSignal) => Promise<any>;
 const PAGE_SIZE = 100;
@@ -61,6 +64,7 @@ interface SnapshotStorage {
 }
 
 const limitHistoryKey = 'limitUpHistory.v1';
+const sectorHistoryKey = 'sectorHistory.v1';
 
 export class MarketDataService {
   private cache = new Map<string, { snapshot: MarketResult<any>; expires: number }>();
@@ -109,6 +113,13 @@ export class MarketDataService {
   private page(value: number) { if (!Number.isInteger(value) || value < 1 || value > 200) throw new Error('页码须为 1～200'); return value; }
   private latest(items: { quoteTime?: string }[]) { return items.map(item => item.quoteTime).filter((time): time is string => !!time).sort().pop(); }
 
+  private cacheSnapshot<T>(key: string, snapshot: MarketResult<T>, ttl: number) {
+    this.cache.delete(key);
+    this.cache.set(key, { snapshot, expires: this.clock() + (snapshot.stale ? Math.min(ttl, 5000) : ttl) });
+    while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!);
+    return snapshot;
+  }
+
   private read<T>(key: string, ttl: number, load: (signal: AbortSignal) => Promise<LoadValue<T>>, signal: AbortSignal, force = false): Promise<MarketResult<T>> {
     if (this.disposed || signal.aborted) return Promise.reject(aborted());
     const cached = this.cache.get(key);
@@ -123,12 +134,10 @@ export class MarketDataService {
       entry.promise = Promise.resolve().then(() => load(controller.signal)).then(value => {
         if (controller.signal.aborted || this.disposed) throw aborted();
         const snapshot: MarketResult<T> = { ...value, fetchedAt: new Date(this.clock()).toISOString(), stale: !!value.stale };
-        this.cache.delete(key); this.cache.set(key, { snapshot, expires: this.clock() + (snapshot.stale ? Math.min(ttl, 5000) : ttl) });
-        while (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!);
-        return snapshot;
+        return this.cacheSnapshot(key, snapshot, ttl);
       }).catch(error => {
         if (controller.signal.aborted || this.disposed) throw aborted();
-        if (cached) return { ...cached.snapshot, stale: true, error: (error as Error).message };
+        if (cached) return this.cacheSnapshot(key, { ...cached.snapshot, stale: true, error: (error as Error).message }, ttl);
         throw error;
       }).finally(() => { if (this.pending.get(key) === entry) this.pending.delete(key); });
       // Clients below own rejection handlers, including cancellations during startup.
@@ -200,9 +209,91 @@ export class MarketDataService {
       return { data: { industry: groups[0], concept: groups[1], errors, partial: partial || errors.length > 0 }, asOf: this.latest(groups.flat()), stale: errors.length > 0, error: errors.join('；') || undefined };
     }, signal, force);
   }
+  sectorRadar(signal: AbortSignal, force = false) {
+    return this.read<RadarOverview>('sectorRadar', 60000, async token => {
+      const [overviewResult, calendar] = await Promise.allSettled([this.overview(token, force), this.limitUpDates(token, force)]);
+      if (overviewResult.status === 'rejected') throw overviewResult.reason;
+      const overview = overviewResult.value;
+      const dates = calendar.status === 'fulfilled' && !calendar.value.stale ? calendar.value.data : [];
+      const issues: string[] = [];
+      if (!dates.length) issues.push('交易日数据不可用，暂不计算连续上涨天数或保存收盘快照。');
+      if (!overview.stale && dates.length) {
+        const snapshot = closedSectorSnapshot(overview.data, dates, this.clock());
+        if (snapshot) {
+          try { await this.saveSectorSnapshot(snapshot, token); }
+          catch { if (token.aborted) throw aborted(); issues.push('板块收盘快照保存失败，历史比较暂不包含本次数据。'); }
+        } else issues.push('本次未保存收盘快照：可能尚未收盘、记录不完整或行情时间不符合要求。');
+      }
+      const radar = buildSectorRadar(overview.data, this.sectorHistory(), dates, this.clock());
+      radar.notes.push(...issues);
+      return { data: { ...overview.data, radar }, asOf: overview.asOf, stale: overview.stale || !dates.length,
+        error: [overview.error, !dates.length ? issues[0] : undefined].filter(Boolean).join('；') || undefined };
+    }, signal, force);
+  }
+  private sectorHistory(): SectorSnapshot[] {
+    const rows = this.storage?.get<SectorSnapshot[]>(sectorHistoryKey, []);
+    return Array.isArray(rows) ? rows.filter(row => row && isTradeDate(row.tradeDate) && Array.isArray(row.boards)).slice(0, 20) : [];
+  }
+  private saveSectorSnapshot(snapshot: SectorSnapshot, signal: AbortSignal) {
+    const storage = this.storage;
+    if (!storage) return Promise.resolve();
+    const save = this.snapshotWrites.then(async () => {
+      if (signal.aborted || this.disposed) throw aborted();
+      const rows = this.sectorHistory();
+      const existing = rows.find(row => row.tradeDate === snapshot.tradeDate);
+      if (existing && (existing.capturedAt >= snapshot.capturedAt || JSON.stringify(existing.boards) === JSON.stringify(snapshot.boards))) return;
+      await storage.update(sectorHistoryKey, [snapshot, ...rows.filter(row => row.tradeDate !== snapshot.tradeDate)]
+        .sort((a, b) => b.tradeDate.localeCompare(a.tradeDate)).slice(0, 20));
+    });
+    this.snapshotWrites = save.catch(() => {});
+    return save;
+  }
   members(board: string, page: number, signal: AbortSignal, force = false) {
     assertBoard(board); this.page(page);
     return this.stocksPage(`members:${board}:${page}`, `b:${board}+f:!50`, page, 'f3', signal, force);
+  }
+  indices(signal: AbortSignal, force = false) {
+    const codes = ['sh000001', 'sz399001', 'sz399006', 'sh000688'];
+    return this.read<MarketIndices>('indices', 15000, async token => {
+      try {
+      const raw = await this.transport(this.url('/api/qt/ulist.np/get', {
+        secids: '1.000001,0.399001,0.399006,1.000688', fltt: 2, fields: 'f2,f3,f6,f12,f13,f14,f124',
+      }), token);
+      const entries = new Map<string, MarketStock>(); const duplicates = new Set<string>();
+      for (const row of vendorRows(raw).rows) {
+        const item = parseStock(row);
+        if (!item || !codes.includes(item.code) || item.price === undefined || item.price <= 0) continue;
+        if (entries.has(item.code)) duplicates.add(item.code);
+        entries.set(item.code, item);
+      }
+      duplicates.forEach(code => entries.delete(code));
+      const items = codes.filter(code => entries.has(code)).map(code => entries.get(code)!);
+      if (!items.length) throw new Error('指数行情未返回可核对的报价');
+      const times = items.map(item => item.quoteTime).filter((time): time is string => !!time).sort();
+      return { data: { items, missingCodes: codes.filter(code => !entries.has(code)), source: '东方财富' },
+        asOf: times.length === items.length ? times[0] : undefined };
+      } catch (error) {
+        if (token.aborted) throw aborted();
+        const responses = await Promise.allSettled(codes.map(async code => {
+          const raw = await this.transport('https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=' + code, token);
+          const quote = raw?.data?.[code]?.qt?.[code];
+          if (raw?.code !== 0 || !Array.isArray(quote) || quote[2] !== code.slice(2) || typeof quote[1] !== 'string' || !quote[1].trim()) return;
+          const price = marketNumber(quote[3]);
+          if (price === undefined || price <= 0) return;
+          const time = typeof quote[30] === 'string' ? quote[30] : '';
+          const date = time.slice(0, 8).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+          const iso = `${date}T${time.slice(8, 10)}:${time.slice(10, 12)}:${time.slice(12, 14)}+08:00`;
+          const validTime = /^\d{8}(?:[01]\d|2[0-3])[0-5]\d[0-5]\d$/.test(time) && isTradeDate(date) && Date.parse(iso) <= this.clock() + 30000;
+          return { code, name: quote[1].trim(), price, percent: marketNumber(quote[32]), quoteTime: validTime ? new Date(iso).toISOString() : undefined } as MarketStock;
+        }));
+        if (token.aborted) throw aborted();
+        const items = responses.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
+        if (!items.length) throw error;
+        const times = items.map(item => item.quoteTime).filter((time): time is string => !!time).sort();
+        return { data: { items, missingCodes: codes.filter(code => !items.some(item => item.code === code)), source: '腾讯财经（备用）',
+          notes: ['东方财富指数接口暂不可用，已切换腾讯来源；未合并两家报价。'] }, asOf: times.length === items.length ? times[0] : undefined };
+      }
+    }, signal, force);
   }
   leaders(page: number, signal: AbortSignal, force = false) {
     this.page(page);
@@ -469,7 +560,7 @@ export class MarketDataService {
     return shanghaiDate(this.clock());
   }
   profile(code: string, signal: AbortSignal, force = false) {
-    assertStock(code);
+    assertMainlandStock(code);
     return this.read<StockProfile>('profile:' + code, 15000, async token => {
       const digits = code.slice(2); const market = code.slice(0, 2);
       const secucode = digits + '.' + market.toUpperCase();

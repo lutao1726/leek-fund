@@ -25,4 +25,34 @@ test('embedded and ambiguous numeric codes do not match', () => { assert.equal(b
 test('cache arrival never changes publication date', () => { const r = build({ news: [news('贵州茅台历史', now - 86400000)] }); assert.equal(r.news.today, 0); assert.equal(r.news.items[0].date, '2026-11-06'); });
 test('future news is rejected', () => assert.equal(build({ news: [news('贵州茅台未来', now + 3600000)] }).news.matched, 0));
 test('input snapshots remain unchanged', () => { const input = { watched: ['SH600519'], positions: [position], quotes: [quote], jobs: [job], news: [] }; const before = JSON.stringify(input); build(input); assert.equal(JSON.stringify(input), before); });
+test('watch summary uses Shanghai dates and preserves separate price and manual outcomes', () => {
+  const watched = { id: 'w', jobId: 'old', code: quote.code, name: quote.name, condition: '条件', createdAt: now - 600000,
+    mode: 'cross', direction: 'up', threshold: 100, expiresAt: now - 1,
+    match: { price: 101, time: now - 60000, tradeDate: '2026-11-07' },
+    reviews: [{ at: now - 30000, outcome: 'uncertain', note: '价格命中不等于逻辑确认' }] };
+  const before = JSON.stringify(watched);
+  const r = build({ jobs: [job], watches: [watched, { ...watched, id: 'expired', match: undefined, reviews: [] },
+    { ...watched, id: 'legacy', expiresAt: undefined, match: undefined, reviews: [] }] });
+  assert.equal(r.watches.matchedToday, 1); assert.equal(r.watches.reviewedToday, 1);
+  assert.equal(r.watches.expired, 1); assert.equal(r.watches.pending, 1);
+  assert.equal(r.watches.items.find(rule => rule.id === 'w').state, 'matched');
+  assert.equal(r.watches.items.find(rule => rule.id === 'w').latestReview.outcome, 'uncertain');
+  assert.equal(r.watches.items.find(rule => rule.id === 'w').reportAvailable, true);
+  assert.equal(JSON.stringify(watched), before);
+  assert.equal(build({ watches: [watched] }).watches.items[0].reportAvailable, false);
+});
+test('watch history keeps rules outside current holdings and distinguishes yesterday from today', () => {
+  const old = { id: 'w', jobId: 'gone', code: 'sz000001', name: '旧标的', condition: '条件', createdAt: now - 2 * 86400000,
+    mode: 'close', direction: 'up', threshold: 10, match: { price: 11, time: now - 3600000, tradeDate: '2026-11-06' },
+    reviews: [{ at: now - 3600000, outcome: 'supported', note: '昨日人工复盘' }] };
+  const r = build({ watches: [old] });
+  assert.equal(r.watches.items.length, 1); assert.equal(r.watches.matchedToday, 0); assert.equal(r.watches.reviewedToday, 0);
+  assert.equal(r.watches.items[0].reportAvailable, false);
+});
+test('simulated plan inspections never replace the real-ledger inspection summary', () => {
+  const actual = { ...job, id: 'ledger', kind: 'portfolio', report: body };
+  const simulated = { ...actual, id: 'simulation', createdAt: '2026-11-06T07:00:00Z', request: { ...actual.request, plan: { id: 'p', name: '模拟组合', revision: 1 } } };
+  assert.equal(build({ jobs: [simulated, actual] }).latestInspection.jobId, 'ledger');
+  assert.equal(build({ jobs: [simulated] }).latestInspection, undefined);
+});
 console.log(`${count}/${count} daily summary tests passed`);

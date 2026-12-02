@@ -3,6 +3,7 @@ import { Alert, Button, Card, Col, Empty, Form, Input, InputNumber, Modal, Popco
 import type { Position, PositionRow, PortfolioTotal } from '../../../../src/shared/portfolio';
 import { postMessage } from '@/utils/common';
 import state from '@/stores';
+import ResearchEntry from '@/components/research-entry';
 
 type Snapshot = { rows: PositionRow[]; totals: PortfolioTotal[]; cryptoCodes?: string[] };
 type Dialog = { action: 'save' | 'add' | 'close'; position?: PositionRow };
@@ -55,6 +56,8 @@ export default function Portfolio() {
     { title: '浮动盈亏', key: 'profit', render: (_: unknown, row: PositionRow) => <>{gain(row.profit)}<div>{row.profitPercent === undefined ? '—' : row.profitPercent.toFixed(2) + '%'}</div></> },
     { title: '今日 / 24h 估算盈亏', key: 'today', render: (_: unknown, row: PositionRow) => gain(row.todayProfit) },
     { title: '操作', key: 'actions', render: (_: unknown, row: PositionRow) => <Space wrap>
+      <ResearchEntry code={row.code} name={row.name} disabled={busy} context={{ purpose: row.isSellOut ? 'observe' : 'holding', horizon: 'swing',
+        ...(!row.isSellOut && Number.isFinite(row.unitPrice) && row.unitPrice > 0 ? { cost: row.unitPrice } : {}) }} />
       <Button size="small" disabled={busy} onClick={() => open('save', row)}>{row.isSellOut ? '重新建仓' : '编辑'}</Button>
       {!row.isSellOut && <><Button size="small" disabled={busy} onClick={() => open('add', row)}>加仓</Button><Button size="small" disabled={busy} onClick={() => open('close', row)}>清仓</Button></>}
       <Popconfirm title="删除这条持仓记录？自选标的将保留。" onConfirm={() => act({ action: 'delete', code: row.code })}><Button danger size="small" disabled={busy}>删除</Button></Popconfirm>

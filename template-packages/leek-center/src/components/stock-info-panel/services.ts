@@ -52,8 +52,9 @@ function changeRowValueTitle(rv: XinHeResultRowValueType, title: string) {
  * @param stockName
  * @returns
  */
-async function getHotData(stockName: string) {
+async function getHotData(stockName: string, signal: AbortSignal) {
   const res = await fetchHexin({
+    signal,
     url: 'http://www.iwencai.com/stockpick/load-data',
     method: 'GET',
     params: {
@@ -93,8 +94,9 @@ async function getHotData(stockName: string) {
   }
 }
 
-async function getReports(stockName: string) {
+async function getReports(stockName: string, signal: AbortSignal) {
   const res = await fetchHexin({
+    signal,
     url: 'http://www.iwencai.com/stockpick/load-data',
     method: 'GET',
     params: {
@@ -139,8 +141,9 @@ async function getReports(stockName: string) {
  * @param pid
  * @returns
  */
-function getBlockDetail(code: string, pid: number, tid = 137) {
+function getBlockDetail(code: string, pid: number, signal: AbortSignal, tid = 137) {
   return fetchHexin({
+    signal,
     url: 'http://www.iwencai.com/diag/block-detail',
     method: 'GET',
     params: {
@@ -169,9 +172,9 @@ function getBlockDetail(code: string, pid: number, tid = 137) {
  * @param code
  * @returns
  */
-async function getNiuxData(code: string) {
+async function getNiuxData(code: string, signal: AbortSignal) {
   try {
-    const res = await getBlockDetail(code, 8093);
+    const res = await getBlockDetail(code, 8093, signal);
     console.log('res: ', res);
     const { data } = res;
     if (data.success && data.data.data.result) {
@@ -193,9 +196,9 @@ async function getNiuxData(code: string) {
 }
 
 /** 概念板块 */
-async function getConcept(code: string) {
+async function getConcept(code: string, signal: AbortSignal) {
   try {
-    const res = await getBlockDetail(code, 10685, 3963);
+    const res = await getBlockDetail(code, 10685, signal, 3963);
     console.log('res: ', res);
     const { data } = res;
     if (data.success && data.data.data.result) {
@@ -211,6 +214,8 @@ export function useXinheData(stock: LeekTreeItem) {
   const [loading, setLoading] = useState<boolean>(false);
   const [xinheData, setXinheData] = useState<StockXinHeDataType>();
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setXinheData(void 0);
     setLoading(true);
     console.log(`获取：${stock.info.name} hexin 数据`);
@@ -218,23 +223,25 @@ export function useXinheData(stock: LeekTreeItem) {
       try {
         const result: StockXinHeDataType = {};
 
-        result.hotData = await fetchTryHandler(getHotData, stock.info.name);
+        result.hotData = await fetchTryHandler(getHotData, stock.info.name, signal);
+        if (signal.aborted) return;
 
         if (result.hotData) {
           [result.niux, result.concept, result.hotData.organizationReports] = await Promise.all([
-            fetchTryHandler(getNiuxData, stock.info.symbol || stock.info.code),
-            fetchTryHandler(getConcept, stock.info.symbol || stock.info.code),
-            fetchTryHandler(getReports, stock.info.name),
+            fetchTryHandler(getNiuxData, stock.info.symbol || stock.info.code, signal),
+            fetchTryHandler(getConcept, stock.info.symbol || stock.info.code, signal),
+            fetchTryHandler(getReports, stock.info.name, signal),
           ]);
         }
 
-        setXinheData(result);
+        if (!signal.aborted) setXinheData(result);
       } catch (err) {
         console.error(err);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     })();
+    return () => controller.abort();
   }, [stock.info.code, stock.info.name, stock.info.symbol]);
 
   return { xinheData, loading };

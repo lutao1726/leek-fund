@@ -1,6 +1,7 @@
 import { LeekTreeItem } from '@/../types/shim-background';
 import { Layout, Card, Tooltip, Spin } from 'antd';
 import StockInfoHeader from './info-header';
+import StockInformation from './information';
 import StockRemind from '../stock-remind';
 import { formatNumber } from '@/utils/common';
 
@@ -161,6 +162,7 @@ export default function StockInfoPanel({ stock }: { stock: LeekTreeItem }) {
   return (
     <div className="stock-info-panel">
       <StockInfoHeader stock={stock}></StockInfoHeader>
+      <StockInformation code={stock.info.code} />
       <Spin spinning={loading} delay={200} tip="loading">
         <Layout style={{ marginTop: 10 }}>
           <Content style={{ marginRight: 10 }}>

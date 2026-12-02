@@ -65,7 +65,9 @@ export class MarketBridge {
       const page = params.page === undefined ? 1 : params.page;
       let value: unknown;
       switch (action) {
+        case 'indices': value = await this.data.indices(signal, force === true); break;
         case 'overview': value = await this.data.overview(signal, force === true); break;
+        case 'sectorRadar': value = await this.data.sectorRadar(signal, force === true); break;
         case 'boardQuote': value = await this.data.boardQuote(params.code, signal, force === true); break;
         case 'members': value = await this.data.members(params.code, page, signal, force === true); break;
         case 'leaders': value = await this.data.leaders(page, signal, force === true); break;

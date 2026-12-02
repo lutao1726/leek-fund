@@ -27,7 +27,7 @@ export default function fetch(
 /**
  * 同花顺
  */
-export function fetchHexin(option: AxiosRequestConfig) {
+export function fetchHexin(option: AxiosRequestConfig & { signal?: AbortSignal }) {
   if (!hexin.getHexinToken) {
     throw new Error('getHexinToken undefined');
   }

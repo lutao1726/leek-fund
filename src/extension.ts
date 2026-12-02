@@ -29,6 +29,9 @@ import { disposeProxyServer } from './webview/proxyService/proxyService';
 import { eastMoneyDataServer } from './service/eastmoney';
 import { registerStockTools } from './registerStockTools';
 import { research } from './service/research';
+import { authorReview } from './service/authorReview';
+import { initializeAuthorConsensus } from './service/authorConsensus';
+import { initializeAuthorFollowup } from './service/authorFollowup';
 import { webhook } from './service/webhook';
 import { BlameQuotes } from './service/blame';
 import { NewsPanel } from './webview/newsPanel';
@@ -78,6 +81,9 @@ export async function activate(context: ExtensionContext) {
 
   const stockService = new StockService(context);
   await research.initialize(context, stockService);
+  await authorReview.initialize(context);
+  await initializeAuthorConsensus(context);
+  await initializeAuthorFollowup(context);
   researchWatch.initialize(context);
   context.subscriptions.push(researchWatch);
   await agent.initialize(context, stockService);

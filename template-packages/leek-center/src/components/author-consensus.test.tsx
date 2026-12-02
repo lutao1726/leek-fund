@@ -1,0 +1,32 @@
+import React from 'react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import AuthorConsensus from './author-consensus';
+import { postMessage } from '@/utils/common';
+jest.mock('@/utils/common', () => ({ postMessage: jest.fn() }));
+const emit = (command: string, data: any) => act(() => { window.dispatchEvent(new MessageEvent('message', { data: { command, data } })); });
+const article: any = { id: 'a'.repeat(64), author: '甲', title: '原观点', source: 'manual', content: '原文仍需后续验证', importedAt: '2026-11-30T14:00:00Z' };
+const point = (text: string) => ({ text, evidence: [{ id: 'A1', quote: '原文仍需后续验证' }] });
+const job: any = { id: 'b'.repeat(24), createdAt: article.importedAt, status: 'completed', model: '测试模型', articles: [article], report: { summary: point('整理概览'), consensus: [], disagreements: [], authors: [{ author: '甲', view: point('作者视角') }], verification: [point('待核对条件')], limitations: ['单一作者，无跨作者共识'] } };
+beforeAll(() => { Object.defineProperty(window, 'matchMedia', { writable: true, value: () => ({ matches: false, addListener() {}, removeListener() {} }) }); });
+beforeEach(() => jest.clearAllMocks());
+test('never starts models automatically and explicitly submits selected article identities', () => {
+  render(<AuthorConsensus articles={[article]} />);
+  expect(postMessage).toHaveBeenCalledWith('getAuthorConsensus'); expect(postMessage).not.toHaveBeenCalledWith('startAuthorConsensus', expect.anything());
+  fireEvent.click(screen.getByRole('button', { name: '整理选中文章（调用 AI）' }));
+  expect(postMessage).toHaveBeenCalledWith('startAuthorConsensus', { ids: [article.id] });
+  emit('authorConsensusState', { jobs: [{ ...job, articles: undefined, report: undefined, articleCount: 1 }] });
+  emit('authorConsensusDetail', job); emit('authorConsensusResult', { success: true });
+  expect(screen.getByText('整理概览')).toBeInTheDocument(); expect(screen.getByText('作者视角')).toBeInTheDocument(); expect(screen.getByText('待核对条件')).toBeInTheDocument();
+  expect(screen.getByText('未提炼出有足够原文依据的共同观点。')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '导出观点复盘' })); expect(postMessage).toHaveBeenCalledWith('exportAuthorConsensus', { id: job.id });
+});
+test('running work can cancel and interruption never triggers automatic retry', () => {
+  render(<AuthorConsensus articles={[article]} />); fireEvent.click(screen.getByRole('button', { name: '整理选中文章（调用 AI）' }));
+  emit('authorConsensusState', { jobs: [{ ...job, status: 'running', articleCount: 1 }] });
+  emit('authorConsensusDetail', { ...job, status: 'running', report: undefined }); emit('authorConsensusResult', { success: true });
+  expect(screen.getByRole('button', { name: '整理选中文章（调用 AI）' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '取消整理' })); expect(postMessage).toHaveBeenCalledWith('cancelAuthorConsensus', { id: job.id });
+  emit('authorConsensusState', { jobs: [{ ...job, status: 'interrupted', articleCount: 1 }] }); emit('authorConsensusDetail', { ...job, status: 'interrupted', report: undefined }); emit('authorConsensusResult', { success: true });
+  expect(postMessage).not.toHaveBeenCalledWith('retryAuthorConsensus', expect.anything());
+  fireEvent.click(screen.getByRole('button', { name: '按原文章重新整理（调用 AI）' })); expect(postMessage).toHaveBeenCalledWith('retryAuthorConsensus', { id: job.id });
+});

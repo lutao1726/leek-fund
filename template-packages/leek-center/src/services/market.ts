@@ -58,34 +58,37 @@ export function useMarketState() {
 
 export function useMarketQuery<T>(action: string, params: object, refreshMs: number, enabled = true) {
   const state = useMarketState();
-  const [result, setResult] = useState<MarketResult<T>>();
-  const [error, setError] = useState(''); const [loading, setLoading] = useState(false);
+  const [snapshot, setSnapshot] = useState<{ key: string; result?: MarketResult<T>; error: string; loading: boolean }>({ key: '', error: '', loading: false });
   const channel = useRef(`query-${++channelSerial}`);
-  const refreshRef = useRef<() => void>(() => {});
-  const serialized = JSON.stringify(params); const previous = useRef('');
+  const refreshRef = useRef<{ key: string; run: () => void }>();
+  const serialized = JSON.stringify(params); const key = JSON.stringify([action, serialized]);
   useEffect(() => {
-    const key = action + serialized;
-    if (previous.current !== key) { previous.current = key; setResult(undefined); setError(''); }
-    if (!enabled || !state.visible) { setLoading(false); refreshRef.current = () => {}; return; }
+    setSnapshot(previous => previous.key === key ? previous : { key, error: '', loading: false });
+    if (!enabled || !state.visible) {
+      setSnapshot(previous => previous.key === key && previous.loading ? { ...previous, loading: false } : previous);
+      refreshRef.current = undefined; return;
+    }
     let stopped = false; let timer: ReturnType<typeof setTimeout> | undefined; let current: AbortController | undefined;
     const run = async (force = false) => {
       if (stopped) return;
       if (timer) clearTimeout(timer);
       current?.abort(); const controller = new AbortController(); current = controller;
-      setLoading(true); setError('');
+      setSnapshot(previous => ({ key, result: previous.key === key ? previous.result : undefined, error: '', loading: true }));
       try {
         const value = await marketClient.request<MarketResult<T>>(action, JSON.parse(serialized), channel.current, controller.signal, force);
-        if (!stopped && current === controller) setResult(value);
-      } catch (failure) { if (!stopped && !controller.signal.aborted && (failure as Error).name !== 'AbortError' && marketClient.state.visible) setError((failure as Error).message); }
+        if (!stopped && current === controller) setSnapshot(previous => previous.key === key ? { ...previous, result: value } : previous);
+      } catch (failure) { if (!stopped && !controller.signal.aborted && (failure as Error).name !== 'AbortError' && marketClient.state.visible) setSnapshot(previous => previous.key === key ? { ...previous, error: (failure as Error).message } : previous); }
       finally {
-        if (!stopped && current === controller) { setLoading(false); if (refreshMs > 0) timer = setTimeout(() => { void run(); }, refreshMs); }
+        if (!stopped && current === controller) { setSnapshot(previous => previous.key === key ? { ...previous, loading: false } : previous); if (refreshMs > 0) timer = setTimeout(() => { void run(); }, refreshMs); }
       }
     };
-    refreshRef.current = () => { void run(true); }; void run();
-    return () => { stopped = true; if (timer) clearTimeout(timer); current?.abort(); refreshRef.current = () => {}; };
-  }, [action, serialized, refreshMs, enabled, state.visible]);
-  const refresh = useCallback(() => refreshRef.current(), []);
-  return { result, error, loading, refresh };
+    refreshRef.current = { key, run: () => { void run(true); } }; void run();
+    return () => { stopped = true; if (timer) clearTimeout(timer); current?.abort(); refreshRef.current = undefined; };
+  }, [action, serialized, key, refreshMs, enabled, state.visible]);
+  const refresh = useCallback(() => { if (refreshRef.current?.key === key) refreshRef.current.run(); }, [key]);
+  const matching = snapshot.key === key;
+  return { result: matching ? snapshot.result : undefined, error: matching ? snapshot.error : '',
+    loading: enabled && state.visible && (!matching || snapshot.loading), refresh };
 }
 
 export function useMarketActions() {

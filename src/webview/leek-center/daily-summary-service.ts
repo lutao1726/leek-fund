@@ -6,6 +6,8 @@ import { LeekFundConfig } from '../../shared/leekConfig';
 import { events } from '../../shared/utils';
 import { portfolio } from '../../service/portfolio';
 import { research } from '../../service/research';
+import { researchWatch } from '../../service/researchWatch';
+import { authorFollowup } from '../../service/authorFollowup';
 
 /** One visible summary page consumes shared quotes/news; it owns no network poller. */
 export class DailySummaryBridge {
@@ -19,10 +21,14 @@ export class DailySummaryBridge {
   private disposables: { dispose(): unknown }[] = [];
   private stopResearch: () => void;
   private stopNews: () => void;
+  private stopWatches: () => void;
+  private stopAuthorFollowups: () => void;
 
   constructor(private panel: WebviewPanel, private stocks: StockService) {
     this.stopResearch = research.subscribe(this.schedule);
     this.stopNews = FlashNewsDaemon.onNews(this.schedule);
+    this.stopWatches = researchWatch.subscribe(this.schedule);
+    this.stopAuthorFollowups = authorFollowup.subscribe(this.schedule);
     ['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'].forEach(event => events.on(event, this.schedule));
     this.disposables.push(panel.webview.onDidReceiveMessage(message => { void this.receive(message); }),
       panel.onDidChangeViewState(() => this.visibility()), panel.onDidDispose(() => this.dispose()));
@@ -46,7 +52,8 @@ export class DailySummaryBridge {
     try {
       const snapshot = buildDailySummary({ watched: LeekFundConfig.getConfig('leek-fund.stocks', []),
         positions: portfolio.read(), quotes: this.stocks.stockList.map(item => item.info),
-        jobs: research.history(), researchError: research.state().storageError, news: FlashNewsDaemon.cachedNews() });
+        jobs: research.history(), researchError: research.state().storageError, news: FlashNewsDaemon.cachedNews(), watches: researchWatch.list() });
+      snapshot.authorFollowups = authorFollowup.state();
       this.latest = snapshot;
       const signature = JSON.stringify({ ...snapshot, generatedAt: '' });
       if (force || signature !== this.signature) {
@@ -93,7 +100,7 @@ export class DailySummaryBridge {
     this.disposed = true;
     this.visibility();
     ['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'].forEach(event => events.off(event, this.schedule));
-    this.stopResearch(); this.stopNews();
+    this.stopResearch(); this.stopNews(); this.stopWatches(); this.stopAuthorFollowups();
     this.disposables.splice(0).forEach(item => item.dispose());
   }
 }

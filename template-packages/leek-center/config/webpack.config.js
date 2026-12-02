@@ -353,6 +353,10 @@ module.exports = function (webpackEnv) {
         // Make sure your source files are compiled, as they will not be processed in any way.
         new ModuleScopePlugin(paths.appSrc, [
           paths.appPackageJson,
+          paths.appResearchHistory,
+          paths.appResearchHistory.replace(/\.ts$/, ''),
+          paths.appStockInformation,
+          paths.appStockInformation.replace(/\.ts$/, ''),
           reactRefreshOverlayEntry,
         ]),
       ],
@@ -400,7 +404,7 @@ module.exports = function (webpackEnv) {
             // The preset includes JSX, Flow, TypeScript, and some ESnext features.
             {
               test: /\.(js|mjs|jsx|ts|tsx)$/,
-              include: paths.appSrc,
+              include: [paths.appSrc, paths.appResearchHistory, paths.appStockInformation],
               loader: require.resolve('babel-loader'),
               options: {
                 customize: require.resolve(

@@ -183,7 +183,7 @@ test('news keeps plain text, a stable vendor ID and a source-defined timestamp',
   assert.equal(item.text, '重要&消息'); assert.equal(item.id, 'jin10:42'); assert.equal(item.time, 123); assert.equal(item.important, true);
   assert.equal(display.normalizeNews('bad', { type: 'other' }), undefined);
 });
-test('CLS publishes new telegraphs in time order and ignores repeated IDs', async () => {
+test('CLS deduplicates telegraphs and gives each polling request an independent cancellation lifetime', async () => {
   const pending = [];
   const published = [];
   const cancelled = [];
@@ -193,30 +193,52 @@ test('CLS publishes new telegraphs in time order and ignores repeated IDs', asyn
     { id: 31, ctime: 1700000000, title: '市场快讯', content: '消息内容' },
     { id: 33, content: '缺少发布时间' },
   ];
+  let response = () => Promise.resolve({ data: { errno: 0, data: { roll_data: rows } } });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const { default: ClsFlushService } = load('src/output/flash-news/impl/ClsFlushService.ts', {
     axios: { default: {
-      CancelToken: { source: () => ({ token: 'test-token', cancel: () => cancelled.push(true) }) },
-      get: async (_url, options) => { fetches.push(options); return { data: { errno: 0, data: { roll_data: rows } } }; },
+      CancelToken: { source: () => {
+        const token = {};
+        return { token, cancel: () => cancelled.push(token) };
+      } },
+      get: (_url, options) => { fetches.push(options); return response(); },
     } },
     '../../../shared/presentation': display,
     '../../../shared/utils': { formatDateTime: date => date.toISOString() },
     '../NewsFlushServiceAbstractClass': require('../src/output/flash-news/NewsFlushServiceAbstractClass.ts'),
   }, {
     setTimeout: run => { pending.push(run); return run; },
-    clearTimeout: run => pending.splice(pending.indexOf(run), 1),
+    clearTimeout: run => { const index = pending.indexOf(run); if (index >= 0) pending.splice(index, 1); },
   });
   const service = new ClsFlushService({ print: (content, source) => published.push(display.normalizeNews(content, source)) });
   await flush();
-  assert.equal(fetches[0].cancelToken, 'test-token');
+  assert.ok(fetches[0].cancelToken);
   assert.deepEqual(published.map(item => item.id), ['cls:31', 'cls:32']);
   assert.equal(published[1].time, 1700000001000);
   assert.match(published[1].text, /电报正文\nhttps:\/\/www\.cls\.cn\/detail\/32/);
   pending.shift()();
   await flush();
   assert.equal(published.length, 2);
+  assert.notEqual(fetches[0].cancelToken, fetches[1].cancelToken, 'polling does not accumulate cancellation handlers on a shared token');
+  const obsoletePoll = pending[0];
   service.destroy();
-  assert.equal(cancelled.length, 1);
+  assert.equal(cancelled.length, 0, 'completed requests are released before destruction');
+  assert.equal(pending.length, 0);
+  obsoletePoll();
+  await flush();
+  assert.equal(fetches.length, 2, 'a stale timer cannot restart a destroyed poller');
+
+  let complete;
+  response = () => new Promise(resolve => { complete = resolve; });
+  const active = new ClsFlushService({ print: (content, source) => published.push(display.normalizeNews(content, source)) });
+  assert.equal(fetches.length, 3);
+  assert.notEqual(fetches[2].cancelToken, fetches[1].cancelToken);
+  active.destroy();
+  active.destroy();
+  assert.deepEqual(cancelled, [fetches[2].cancelToken], 'destruction cancels the in-flight request once');
+  complete({ data: { errno: 0, data: { roll_data: [{ id: 34, ctime: 1700000002, content: 'late' }] } } });
+  await flush();
+  assert.equal(published.length, 2, 'late responses cannot publish after destruction');
   assert.equal(pending.length, 0);
 });
 const wecom = { provider: 'wecom', url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=private-token' };
@@ -303,6 +325,44 @@ test('news panel retains at most 500 entries and can clear them without new netw
   f.disable(); assert.equal(f.releases(), 1); f.panel.dispose();
 });
 
+test('paused news remains frozen across reloads and filters until resumed', () => {
+  const f = newsFixture();
+  const push = id => f.push('headline ' + id, { type: 'jin10', time: id, data: { id } });
+  push(1); f.message({ action: 'ready' });
+  push(2); // This update is still waiting for the batched render.
+  f.message({ action: 'pause' });
+  push(3);
+  f.bus.emit('onDidChangeConfiguration');
+  assert.deepEqual(Array.from(f.sent.at(-1).data.entries, item => item.id), ['jin10:1']);
+  f.message({ action: 'filter', source: 'jin10' });
+  assert.deepEqual(Array.from(f.sent.at(-1).data.entries, item => item.id), ['jin10:1']);
+  f.visibility(false); f.visibility(true);
+  assert.deepEqual(Array.from(f.sent.at(-1).data.entries, item => item.id), ['jin10:1']);
+  f.message({ action: 'resume' });
+  assert.deepEqual(Array.from(f.sent.at(-1).data.entries, item => item.id), ['jin10:3', 'jin10:2', 'jin10:1']);
+  f.panel.dispose();
+});
+
+test('cleared news stays hidden on cache replay while new stories still arrive', () => {
+  const f = newsFixture();
+  const push = id => f.push('headline ' + id, { type: 'jin10', time: id, data: { id } });
+  push(1); f.message({ action: 'ready' }); f.message({ action: 'pause' });
+  f.message({ action: 'clear' });
+  f.visibility(false); f.visibility(true);
+  push(1); push(2); // The shared stream replays old stories after resubscription.
+  f.bus.emit('onDidChangeConfiguration');
+  assert.equal(f.sent.at(-1).data.entries.length, 0);
+  f.message({ action: 'resume' });
+  assert.deepEqual(Array.from(f.sent.at(-1).data.entries, item => item.id), ['jin10:2']);
+  for (let id = 3; id < 1003; id++) {
+    push(id); f.message({ action: 'clear' });
+  }
+  assert(f.panel.clearedIds.size <= 500, 'cleared ID memory remains bounded');
+  f.panel.dispose();
+  assert.equal(f.panel.entries.size, 0);
+  assert.equal(f.panel.clearedIds.size, 0);
+});
+
 test('status bar respects selected order, omits unavailable quotes, supports eight slots and disposes listeners', () => {
   const bus = new EventEmitter(); const bars = []; const crypto = { items: [] };
   const config = { 'leek-fund.statusBarStock': ['missing', ...Array.from({ length: 8 }, (_, i) => 'sh' + i)], 'leek-fund.hideStatusBar': false, 'leek-fund.hideStatusBarStock': false };
@@ -335,25 +395,42 @@ test('Blame draws only enabled holdings, rotates cached quotes, provides clickab
   class Range { constructor(...args) { this.args = args; } }
   const document = { uri: { scheme: 'file' }, lineCount: 4, lineAt: () => ({ range: { end: {} } }) };
   const editor = { document, selection: { active: { line: 2 } }, draws: [], setDecorations(_, items) { this.draws.push(items); } };
+  const split = { ...editor, draws: [] };
+  let select, focus, lensChanges = 0, positionReads = 0;
   const deco = { dispose() { this.disposed = true; } };
   const vscode = { CodeLens: class { constructor(range, command) { this.range = range; this.command = command; } }, Range, ThemeColor: class {}, DecorationRangeBehavior: { ClosedClosed: 1 },
-    EventEmitter: class { constructor() { this.event = () => {}; } fire() {} dispose() {} }, MarkdownString: class { appendText(text) { this.text = text; } },
-    window: { activeTextEditor: editor, visibleTextEditors: [editor], createTextEditorDecorationType: () => deco, onDidChangeActiveTextEditor: () => ({ dispose() {} }), onDidChangeTextEditorSelection: () => ({ dispose() {} }) },
+    EventEmitter: class { constructor() { this.event = () => {}; } fire() { lensChanges++; } dispose() {} }, MarkdownString: class { appendText(text) { this.text = text; } },
+    window: { activeTextEditor: editor, visibleTextEditors: [editor, split], createTextEditorDecorationType: () => deco,
+      onDidChangeActiveTextEditor: fn => { focus = fn; return { dispose() {} }; }, onDidChangeTextEditorSelection: fn => { select = fn; return { dispose() {} }; } },
     languages: { registerCodeLensProvider: (_, provider) => { lenses = provider; return { dispose() {} }; } } };
   const quotes = ['a', 'b', 'c'].map(code => ({ info: { code, name: code, price: '100', percent: '1' } }));
   const { BlameQuotes } = load('src/service/blame.ts', {
     vscode, '../shared/leekConfig': { LeekFundConfig: { getConfig: (key, fallback) => config[key.replace('leek-fund.', '')] ?? fallback } },
-    '../shared/utils': { events: bus }, './portfolio': { portfolio: { read: () => [{ code: 'a' }, { code: 'b' }, { code: 'c', isSellOut: true }] } }, '../shared/presentation': display,
+    '../shared/utils': { events: bus }, './portfolio': { portfolio: { read: () => { positionReads++; return [{ code: 'a' }, { code: 'b' }, { code: 'c', isSellOut: true }]; } } }, '../shared/presentation': display,
   }, { setInterval: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearInterval: id => timers.delete(id) });
   const service = new BlameQuotes({ stockList: quotes });
+  for (let i = 0; i < 100; i++) select({ textEditor: editor });
+  bus.emit('stockListUpdate');
+  assert.equal(editor.draws.length + split.draws.length + lensChanges, 0);
   assert.equal(lenses.provideCodeLenses(document).length, 0); assert.equal(timers.size, 0);
   config.blameEnabled = true; bus.emit('onDidChangeConfiguration');
   assert.equal(editor.draws.at(-1)[0].renderOptions.after.contentText.includes('a 100'), true);
   assert.equal(lenses.provideCodeLenses(document).length, 2);
   assert.equal(lenses.provideCodeLenses(document)[0].command.command, 'leek-fund.openQuoteByCode');
+  select({ textEditor: split });
+  select({ textEditor: editor });
+  assert.equal(editor.draws.length, 2);
+  assert.equal(split.draws.length, 0);
+  assert.equal(positionReads, 1);
+  vscode.window.activeTextEditor = split; focus();
+  assert.equal(editor.draws.at(-1).length, 0);
+  assert.equal(split.draws.at(-1).length, 1);
+  vscode.window.activeTextEditor = editor; focus();
+  assert.equal(split.draws.at(-1).length, 0);
   [...timers.values()][0](); assert.equal(editor.draws.at(-1)[0].renderOptions.after.contentText.includes('b 100'), true);
   quotes.push(...Array.from({ length: 9 }, (_, i) => ({ info: { code: 'extra' + i, name: 'extra' + i, price: '100', percent: '1' } })));
   config.blameOnlyHoldings = false; config.stocks = quotes.map(item => item.info.code);
+  bus.emit('onDidChangeConfiguration');
   document.lineCount = 20; config.blameCodeLensCount = 10;
   assert.equal(lenses.provideCodeLenses(document).length, 10);
   config.blameCodeLensCount = 11;

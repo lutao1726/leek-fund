@@ -4,12 +4,15 @@ type Pending = { finish: (success: boolean, value: any) => void };
 /** Owns every callback/timer until a reply, cancellation, timeout, or page close. */
 export class RequestBridge {
   private pending = new Map<string, Pending>();
+  private disposed = false;
   constructor(private send: (command: string, data: any) => void) {}
 
   get size() { return this.pending.size; }
 
   request(sessionId: string, data: object, timeout: number, signal?: AbortSignal): Promise<any> {
+    if (this.disposed) return Promise.reject(new Error('页面已关闭'));
     if (signal?.aborted) return Promise.reject(new Error('请求已取消'));
+    if (this.pending.has(sessionId)) return Promise.reject(new Error('请求 ID 已存在'));
     if (this.pending.size >= 32) return Promise.reject(new Error('请求过多，请稍后重试'));
     return new Promise((resolve, reject) => {
       const cancel = () => this.cancel(sessionId, '请求已取消');
@@ -37,6 +40,7 @@ export class RequestBridge {
   }
 
   dispose() {
+    this.disposed = true;
     for (const id of Array.from(this.pending.keys())) this.cancel(id, '页面已关闭');
   }
 }

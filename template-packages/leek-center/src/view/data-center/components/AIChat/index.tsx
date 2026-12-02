@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useImperativeHandle, forwardRef } from 'react';
+import React, { useState, useEffect, useRef, useImperativeHandle, useCallback, forwardRef } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import { SendOutlined, MinusOutlined, PlusOutlined, CloseOutlined, SettingOutlined, RobotOutlined } from '@ant-design/icons';
 import { postMessage } from '@/utils/common';
+import { uniqueAlphaNumericId } from '@/utils/uuid';
 import './style.less';
 
 const { TextArea } = Input;
@@ -33,6 +34,19 @@ const AIChat = forwardRef<AIChatRef, AIChatProps>(({ onConfigClick }, ref) => {
   
   const containerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const pending = useRef<{ id: string; timer: ReturnType<typeof setTimeout> }>();
+  const cancelPending = useCallback(() => {
+    const request = pending.current;
+    if (!request) return false;
+    pending.current = undefined;
+    clearTimeout(request.timer);
+    postMessage('cancelAIMessage', request.id);
+    return true;
+  }, []);
+  const stop = () => {
+    if (cancelPending()) setMessages(previous => [...previous, { role: 'assistant', content: '已停止生成。' }]);
+    setLoading(false);
+  };
 
   // Dragging state
   const [isDragging, setIsDragging] = useState(false);
@@ -62,23 +76,33 @@ const AIChat = forwardRef<AIChatRef, AIChatProps>(({ onConfigClick }, ref) => {
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const msg = event.data;
-      if (msg.command === 'aiResponse') {
+      if (msg?.command === 'aiResponse' && pending.current && pending.current.id === msg.requestId && typeof msg.data === 'string') {
+        clearTimeout(pending.current.timer);
+        pending.current = undefined;
         setMessages(prev => [...prev, { role: 'assistant', content: msg.data }]);
         setLoading(false);
       }
     };
     window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
+    return () => { window.removeEventListener('message', handleMessage); cancelPending(); };
+  }, [cancelPending]);
 
   const handleSend = (content: string = inputValue) => {
-    if (!content.trim()) return;
+    if (!content.trim() || pending.current) return;
+    const id = uniqueAlphaNumericId();
+    const timer = setTimeout(() => {
+      if (pending.current?.id !== id) return;
+      cancelPending();
+      setLoading(false);
+      setMessages(previous => [...previous, { role: 'assistant', content: 'AI 请求超时，请稍后重试。' }]);
+    }, 130000);
+    pending.current = { id, timer };
     
     setMessages(prev => [...prev, { role: 'user', content }]);
     setInputValue('');
     setLoading(true);
     
-    postMessage('sendAIMessage', content);
+    postMessage('sendAIMessage', { requestId: id, content });
   };
 
   const startDrag = (e: React.MouseEvent, targetRef: React.RefObject<HTMLElement>) => {
@@ -124,23 +148,23 @@ const AIChat = forwardRef<AIChatRef, AIChatProps>(({ onConfigClick }, ref) => {
 
   const renderMessage = (msg: Message, index: number) => {
     if (msg.role === 'assistant') {
-      let html = msg.content;
-      if ((window as any).marked) {
+      const parser = (window as any).marked;
+      const sanitizer = (window as any).DOMPurify;
+      if (typeof parser?.parse === 'function' && typeof sanitizer?.sanitize === 'function') {
         try {
-          html = (window as any).marked.parse(msg.content);
-          if ((window as any).DOMPurify) {
-            html = (window as any).DOMPurify.sanitize(html);
+          const parsed = parser.parse(msg.content);
+          if (typeof parsed === 'string') {
+            const html = sanitizer.sanitize(parsed);
+            if (typeof html === 'string') return <div key={index} className="message assistant markdown" dangerouslySetInnerHTML={{ __html: html }} />;
           }
-        } catch (e) {
-          console.error('Markdown parse error', e);
-        }
+        } catch { /* If either dependency fails, React escapes the original text. */ }
       }
       return (
         <div 
           key={index} 
           className={`message ${msg.role} markdown`}
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
+          style={{ whiteSpace: 'pre-wrap' }}
+        >{msg.content}</div>
       );
     }
     return <div key={index} className={`message ${msg.role}`}>{msg.content}</div>;
@@ -210,7 +234,7 @@ const AIChat = forwardRef<AIChatRef, AIChatProps>(({ onConfigClick }, ref) => {
             <button onClick={() => setMaximized(!maximized)}><PlusOutlined /></button>
           </Tooltip>
           <Tooltip title="关闭">
-            <button onClick={() => setVisible(false)}><CloseOutlined /></button>
+            <button aria-label="关闭聊天" onClick={() => { stop(); setVisible(false); }}><CloseOutlined /></button>
           </Tooltip>
         </div>
       </div>
@@ -227,6 +251,7 @@ const AIChat = forwardRef<AIChatRef, AIChatProps>(({ onConfigClick }, ref) => {
 
       <div className="ai-chat-input">
         <div className="input-row">
+          {loading && <Button onClick={stop}>停止生成</Button>}
           <TextArea
             value={inputValue}
             onChange={e => setInputValue(e.target.value)}

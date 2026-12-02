@@ -3,9 +3,12 @@ import LHeader from './components/layout/Header';
 import LFooter from './components/layout/Footer';
 import routes from './router-config';
 import { Switch, Route, Redirect, useLocation, useHistory } from 'react-router-dom';
-import { Suspense, useEffect } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { postMessage } from './utils/common';
 import state from './stores';
+import { applyWebviewNavigation } from './utils/webviewNavigation';
+import ReturnToSource from './components/return-to-source';
+import { agentDrafts } from './utils/agentDrafts';
 const { Content } = Layout;
 
 function App() {
@@ -13,14 +16,11 @@ function App() {
   const history = useHistory();
   useEffect(() => {
     const navigate = (event: MessageEvent) => {
-      if (event.data?.command !== 'navigate') return;
-      const { route, code } = event.data.data;
-      if (typeof route !== 'string' || !['/learning', '/agent', '/my-stocks', '/portfolio', '/research', '/daily-summary', '/settings', '/market-map', '/stock-changes', '/sector-boards', '/limit-up'].includes('/' + route.split('?')[0].split('/')[1])) return;
-      if (code) {
+      agentDrafts.receive(event.data);
+      applyWebviewNavigation(event.data, history, code => {
         const selected = state.stock.stocks.find(item => item.info.code === code);
         if (selected) state.stock.setStockPanelInfo(selected);
-      }
-      history.replace(route);
+      });
     };
     window.addEventListener('message', navigate);
     return () => window.removeEventListener('message', navigate);
@@ -40,6 +40,7 @@ function App() {
     <Layout>
       {!isHideLayout && <LHeader></LHeader>}
       <Content style={!isHideLayout ? { marginTop: 50, minHeight: 'calc(100vh - 86px)' } : { minHeight: '100vh' }}>
+        {['/agent', '/research'].includes(location.pathname.replace(/\/$/, '')) && <ReturnToSource />}
         <Suspense fallback={<div>加载中...</div>}><Switch>
           {routes.map((routeConfig) => (
             <Route

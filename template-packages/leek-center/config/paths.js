@@ -69,6 +69,9 @@ module.exports = {
   appIndexJs: resolveModule(resolveApp, 'src/index'),
   appPackageJson: resolveApp('package.json'),
   appSrc: resolveApp('src'),
+  // The immutable day-line parser is shared with the extension host.
+  appResearchHistory: resolveApp('../../src/shared/researchHistory.ts'),
+  appStockInformation: resolveApp('../../src/shared/stockInformation.ts'),
   appTsConfig: resolveApp('tsconfig.json'),
   appJsConfig: resolveApp('jsconfig.json'),
   yarnLockFile: resolveApp('yarn.lock'),

@@ -31,3 +31,24 @@ test('news date filters use publication date, with unknown dates only in all-cac
   expect(filterSummaryNews(value as any, 'recent', false).map(item => item.id)).toEqual(['today', 'old']);
   expect(filterSummaryNews(value as any, 'all', true).map(item => item.id)).toEqual(['today']);
 });
+
+test('shows watch outcomes without equating a price match with a confirmed research thesis', () => {
+  mount();
+  emit('dailySummarySnapshot', { ...snapshot, watches: { pending: 0, matchedToday: 1, expired: 0, reviewedToday: 1, items: [
+    { id: 'watch', jobId: 'old', name: '观察标的', condition: '研究条件', mode: 'cross', direction: 'up', threshold: 100,
+      state: 'matched', match: { price: 101, time: Date.parse('2026-11-07T10:00:00+08:00'), tradeDate: '2026-11-07' },
+      latestReview: { at: Date.parse('2026-11-07T11:00:00+08:00'), outcome: 'uncertain', note: '价格已达标，仍需核对经营证据' } },
+  ] } });
+  expect(screen.getByText('今日价格命中 1')).toBeInTheDocument();
+  expect(screen.getByText('价格规则已命中')).toBeInTheDocument();
+  expect(screen.getByText('证据不足（人工）')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '记录复盘' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '原报告' })); expect(screen.getByText('已打开报告')).toBeInTheDocument();
+});
+
+test('review archive export failures remain visible on the daily summary page', () => {
+  mount(); emit('dailySummarySnapshot', snapshot);
+  emit('researchWatchError', { success: false, error: '复盘档案写入失败' });
+  expect(screen.getByText('复盘档案写入失败')).toBeInTheDocument();
+  expect(screen.getByText('测试股票')).toBeInTheDocument();
+});

@@ -8,6 +8,20 @@ jest.mock('@/stores', () => ({ __esModule: true, default: { stock: { stocks: [] 
 const emit = (command: string, data: any) => act(() => { window.dispatchEvent(new MessageEvent('message', { data: { command, data } })); });
 const row = { code: 'sh600519', name: '测试股票', amount: 10, unitPrice: 100, currency: 'CNY', cost: 1000, marketValue: 1200, price: 120, profit: 200, profitPercent: 20, todayProfit: 100, quoteTime: '2026-11-07 15:00:00' };
 
+test('a held stock opens a research draft with its reference cost without editing the ledger', () => {
+  render(<Portfolio />); emit('portfolioSnapshot', { rows: [row], totals: [] });
+  (postMessage as jest.Mock).mockClear(); fireEvent.click(screen.getByRole('button', { name: '研究此股' }));
+  expect(postMessage).toHaveBeenCalledWith('prepareStockResearch', expect.objectContaining({ code: row.code, name: row.name,
+    context: { purpose: 'holding', horizon: 'swing', cost: 100 } }));
+  expect(postMessage).not.toHaveBeenCalledWith('portfolioAction', expect.anything());
+});
+
+test('a closed stock enters observation without its old holding cost', () => {
+  render(<Portfolio />); emit('portfolioSnapshot', { rows: [{ ...row, isSellOut: true }], totals: [] });
+  fireEvent.click(screen.getByRole('button', { name: '研究此股' }));
+  expect(postMessage).toHaveBeenCalledWith('prepareStockResearch', expect.objectContaining({ context: { purpose: 'observe', horizon: 'swing' } }));
+});
+
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', { writable: true, value: (query: string) => ({ matches: false, media: query, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } }) });
   const computedStyle = window.getComputedStyle;

@@ -4,7 +4,8 @@ import Axios from "axios";
 export const defaultXueQiuHeaders = {
   Accept:
     'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9',
-  'Accept-Encoding': 'gzip, deflate, br',
+  // Axios 0.19 only decompresses gzip/deflate in its Node adapter.
+  'Accept-Encoding': 'gzip, deflate',
   'Accept-Language': 'en-US,en;q=0.9',
   'Cache-Control': 'max-age=0',
   Connection: 'keep-alive',
@@ -15,17 +16,14 @@ export const defaultXueQiuHeaders = {
   'Sec-Fetch-User': '?1',
   'Upgrade-Insecure-Requests': 1,
   'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/84.0.4147.89 Safari/537.36};',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
 };
 
 export async function getXueQiuToken() {
   let cookies = '';
   const response = await Axios.get(`https://xueqiu.com/`, {
     timeout: 15000,
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/536.11 (KHTML, like Gecko) Chrome/20.0.1132.11 TaoBrowser/3.0 Safari/536.11',
-    }
+    headers: defaultXueQiuHeaders,
   });
   const rawCookies = response.headers['set-cookie'];
   const cookiesHeader = Array.isArray(rawCookies) ? rawCookies : typeof rawCookies === 'string' ? [rawCookies] : [];

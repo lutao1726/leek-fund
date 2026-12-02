@@ -8,6 +8,8 @@ import globalState from '../globalState';
 
 export class ForexService extends LeekService {
   private context: ExtensionContext;
+  private pending?: Promise<LeekTreeItem[]>;
+  private items: LeekTreeItem[] = [];
   private priorityList = [
     '美元',
     '欧元',
@@ -32,12 +34,19 @@ export class ForexService extends LeekService {
     this.priorityList.reverse();
   }
 
-  async getData(): Promise<Array<LeekTreeItem>> {
+  getData(): Promise<LeekTreeItem[]> {
+    if (!this.pending) {
+      this.pending = this.fetchData().finally(() => { this.pending = undefined; });
+    }
+    return this.pending;
+  }
+
+  private async fetchData(): Promise<LeekTreeItem[]> {
     try {
       // 从中国银行外汇牌价页面获取数据，如果找到更好的数据源可以酌情更换
       const html = await ForexService.getHtmlFormBoc();
       if (!html) {
-        return [];
+        return this.items;
       }
 
       const $ = load(html);
@@ -114,16 +123,17 @@ export class ForexService extends LeekService {
         return this.priorityList.indexOf(b.info.name) - this.priorityList.indexOf(a.info.name);
       });
 
-      return bocForexDataList;
+      if (bocForexDataList.length) this.items = bocForexDataList;
+      return this.items;
     } catch (err) {
       console.log(err);
-      return [];
+      return this.items;
     }
   }
 
   static getHtmlFormBoc(): Promise<any> {
     return new Promise((resolve) => {
-      Axios.get('https://www.boc.cn/sourcedb/whpj/index.html')
+      Axios.get('https://www.boc.cn/sourcedb/whpj/index.html', { timeout: 8000 })
         .then((resp) => {
           resolve(resp.data);
         }).catch((err) => {

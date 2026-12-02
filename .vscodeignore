@@ -16,4 +16,8 @@ document.md
 development.md
 CODE_OF_CONDUCT.md
 CNAME
+.artifacts/**
+.tmp/**
+scripts/**
+debug.log
 # node_modules

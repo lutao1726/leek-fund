@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useContext } from 'react';
-import { Tabs, Button, List, message } from 'antd';
+import React, { useState, useEffect, useCallback, useContext, useRef } from 'react';
+import { Tabs, Button, List, Alert, message } from 'antd';
 import { ReloadOutlined, RobotOutlined } from '@ant-design/icons';
 import { postMessage } from '@/utils/common';
 import { AIContext } from '../context';
@@ -23,32 +23,47 @@ const XuangubaoNews: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [newsData, setNewsData] = useState<NewsData>({ messages: [], allDayMessages: [] });
   const [activeTab, setActiveTab] = useState('latest');
+  const [error, setError] = useState('');
+  const timer = useRef<ReturnType<typeof setTimeout>>();
   
   const aiContext = useContext(AIContext);
 
 
   const fetchNews = useCallback(() => {
+    if (timer.current !== undefined) clearTimeout(timer.current);
     setLoading(true);
+    setError('');
+    timer.current = setTimeout(() => {
+      timer.current = undefined;
+      setLoading(false);
+      setError('快讯请求超时，请稍后重试。');
+    }, 30000);
     postMessage('getNewsData');
-    // Fallback timeout to clear loading if no response
-    setTimeout(() => setLoading(false), 5000);
   }, []);
 
   useEffect(() => {
-    fetchNews();
-
     const handleMessage = (event: MessageEvent) => {
       const msg = event.data;
-      if (msg.command === 'newsData') {
-        setNewsData(msg.data);
+      if (msg?.command === 'newsData' && msg.data && typeof msg.data === 'object') {
+        if (timer.current !== undefined) clearTimeout(timer.current);
+        timer.current = undefined;
+        const data = msg.data;
+        setNewsData(previous => ({
+          messages: Array.isArray(data.messages) ? data.messages : previous.messages,
+          allDayMessages: Array.isArray(data.allDayMessages) ? data.allDayMessages : previous.allDayMessages,
+        }));
+        setError(typeof data.error === 'string' ? data.error : '');
         setLoading(false);
       }
     };
 
     window.addEventListener('message', handleMessage);
+    fetchNews();
 
     return () => {
       window.removeEventListener('message', handleMessage);
+      if (timer.current !== undefined) clearTimeout(timer.current);
+      timer.current = undefined;
     };
   }, [fetchNews]);
 
@@ -118,14 +133,16 @@ const XuangubaoNews: React.FC = () => {
         </div>
       </div>
 
+      {error && <Alert type="warning" showIcon message={error} description="未更新的列表保留上次结果，请核对每条快讯的发布时间。" />}
       <Tabs activeKey={activeTab} onChange={setActiveTab}>
         <TabPane tab="最新快讯" key="latest">
           {renderNewsList(newsData.messages)}
         </TabPane>
-        <TabPane tab="当日全部" key="allDay">
+        <TabPane tab="当日快讯" key="allDay">
           {renderNewsList(newsData.allDayMessages)}
         </TabPane>
       </Tabs>
+      <p>最新快讯最多 20 条，当日快讯最多 100 条，以来源实际返回为准。</p>
     </div>
   );
 };

@@ -18,16 +18,18 @@ import { portfolio } from '../service/portfolio';
 import { sortQuotes } from '../shared/watchlist';
 import { registerPresentationBridge } from './leek-center/presentation-service';
 import { registerResearchService } from './leek-center/research-service';
+import { registerAuthorReviewService } from './leek-center/author-review-service';
+import { registerAuthorConsensusService } from './leek-center/author-consensus-service';
+import { registerAuthorFollowupService } from './leek-center/author-followup-service';
 import { FetchBridge } from './fetchBridge';
 import { QuoteUpdates } from '../shared/quoteUpdates';
 import { MarketBridge } from './leek-center/market-service';
 import { DailySummaryBridge } from './leek-center/daily-summary-service';
 import { registerAgentBridge } from './leek-center/agent-service';
 import { registerLearningService } from './leek-center/learning-service';
+import { registerStockInformationService } from './leek-center/stock-information-service';
 
 let _INITED = false;
-
-let panelEvents: EventEmitter;
 
 async function leekCenterView(stockService: StockService, route = '/my-stocks', code?: string) {
   await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
@@ -40,11 +42,15 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
   _INITED = true;
   registerPresentationBridge(panel, stockService);
   registerResearchService(panel);
+  registerStockInformationService(panel);
+  registerAuthorReviewService(panel);
+  registerAuthorConsensusService(panel);
+  registerAuthorFollowupService(panel);
   registerLearningService(panel);
   registerAgentBridge(panel.webview, panel);
   new MarketBridge(panel);
   new DailySummaryBridge(panel, stockService);
-  panelEvents = new EventEmitter();
+  const panelEvents = new EventEmitter();
 
   let flashNewsServer: FlashNewsServerInterface | undefined;
 
@@ -115,7 +121,10 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
         return;
       case 'pageReady':
         panelEvents.emit('pageReady');
+        // Register first so a page reload retains the shared providers and cache.
+        const previousNewsServer = flashNewsServer;
         flashNewsServer = new LeekCenterFlashNewsView(panel.webview);
+        previousNewsServer?.destroy();
         return;
       case 'executeCommand':
         commands.executeCommand(message.data);
@@ -145,6 +154,7 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
       case 'getAiConfig':
       case 'updateAiConfig':
       case 'sendAIMessage':
+      case 'cancelAIMessage':
         aiService.handleMessage(message);
         return;
     }
@@ -154,6 +164,8 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
 
   panel.onDidDispose(() => {
     fetchBridge.dispose();
+    aiService.dispose();
+    flashNewsService.dispose();
     events.off('stockListUpdate', postTools);
     events.off('binanceListUpdate', postTools);
     events.off('onDidChangeConfiguration', postTools);

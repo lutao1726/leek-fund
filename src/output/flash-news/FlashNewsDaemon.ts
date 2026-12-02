@@ -13,6 +13,11 @@ import NewsFlushServiceAbstractClass, {
 let instance: FlashNewsDaemon | undefined;
 const newsUpdates = new EventEmitter();
 
+function notify(action: () => void) {
+  try { action(); }
+  catch { console.warn('快讯回调执行失败'); }
+}
+
 export default class FlashNewsDaemon {
   public depServers = new Set<FlashNewsServerInterface>();
   public flushServices = new Set<NewsFlushServiceAbstractClass>();
@@ -30,8 +35,9 @@ export default class FlashNewsDaemon {
   }
 
   static onNews(listener: () => void): () => void {
-    newsUpdates.on('change', listener);
-    return () => newsUpdates.off('change', listener);
+    const safeListener = () => notify(listener);
+    newsUpdates.on('change', safeListener);
+    return () => newsUpdates.off('change', safeListener);
   }
 
   static publishJin10History(entries: Jin10Flash[]) {
@@ -43,7 +49,7 @@ export default class FlashNewsDaemon {
   static KillAllServer() {
     if (instance) {
       instance.depServers.forEach((dep) => {
-        dep.destroy();
+        notify(() => dep.destroy());
         instance?.depServers.delete(dep);
       });
       instance.destroy();
@@ -57,32 +63,33 @@ export default class FlashNewsDaemon {
 
     instance.depServers.add(dep);
     [...instance.caches].reverse().forEach((params) => {
-      return dep.print.apply(dep, [params[0], params[1]]);
+      notify(() => dep.print(params[0], params[1]));
     });
 
     if (instance.isDestroy) {
       instance.initServices();
     }
+    const daemon = instance;
     return function cancelServer() {
-      instance?.depServers.delete(dep);
-      instance?.tryDestroy();
+      if (daemon.depServers.delete(dep)) daemon.tryDestroy();
     };
   }
 
   initServices() {
-    // 暂时不要金十快讯，金十更适合期货。
+    if (this.flushServices.size) return;
+    this.isDestroy = false;
     this.flushServices.add(new Jin10FlushService(this));
     this.flushServices.add(new XuanGuBaoFlushService(this));
     this.flushServices.add(new ClsFlushService(this));
-    this.isDestroy = false;
   }
 
   print(news: string, source?: { type: string; data: any; time: number }) {
+    if (this.isDestroy) return;
     this.caches.unshift([news, source, Date.now()]);
     this.caches = this.caches.slice(0, 100);
     newsUpdates.emit('change');
     this.depServers.forEach((dep) => {
-      dep.print(news, source);
+      notify(() => dep.print(news, source));
     });
   }
 
@@ -96,12 +103,12 @@ export default class FlashNewsDaemon {
    * 销毁
    */
   destroy() {
-    this.caches.length = 0;
-    this.flushServices.forEach((service) => {
-      service.destroy();
-    });
-    this.flushServices.clear();
+    if (this.isDestroy) return;
     this.isDestroy = true;
+    this.caches.length = 0;
+    const services = [...this.flushServices];
+    this.flushServices.clear();
+    services.forEach(service => notify(() => service.destroy()));
     newsUpdates.emit('change');
   }
 

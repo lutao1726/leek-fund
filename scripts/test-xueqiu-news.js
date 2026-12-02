@@ -46,6 +46,24 @@ function harness() {
   h.setGet(async () => ({ status: 200, data: '<html>blocked</html>' }));
   assert.equal((await service.getNewsUserList(['2657407918'])).length, 1, 'unexpected HTML must keep a visible fallback');
   await service.getNewsData('2657407918'); await service.getNewsData('2657407918');
+  await assert.rejects(service.getNewsDataStrict('2657407918'), /未返回 JSON/);
+  h.setGet(async () => ({ status: 200, data: { error_code: '400016', error_description: 'private-cookie' } }));
+  await assert.rejects(service.getNewsDataStrict('2657407918'), error => /错误码 400016/.test(error.message) && !error.message.includes('private-cookie'));
+  h.setGet(async () => ({ status: 200, data: { error_code: 'private-cookie' } }));
+  await assert.rejects(service.getNewsDataStrict('2657407918'), error => /业务错误/.test(error.message) && !error.message.includes('private-cookie'));
+  h.setGet(async () => ({ status: 200, data: {} }));
+  await assert.rejects(service.getNewsDataStrict('2657407918'), /格式异常/);
+  for (const [failure, message] of [
+    [{ code: 'ECONNABORTED', message: 'private-cookie' }, /超时/],
+    [{ code: 'ENOTFOUND' }, /域名/],
+    [{ response: { status: 429 } }, /过于频繁/],
+    [{ response: { status: 403 } }, /访问受限/],
+  ]) {
+    h.setGet(async () => { throw failure; });
+    await assert.rejects(service.getNewsDataStrict('2657407918'), error => message.test(error.message) && !error.message.includes('private-cookie'));
+  }
+  h.setGet(async () => ({ status: 200, data: { statuses: [] } }));
+  assert.deepEqual(await service.getNewsDataStrict('2657407918'), []);
   assert.equal(h.warnings.length, 1, 'polling failures must not repeatedly notify');
   const configured = harness(); configured.state.cookie = 'saved-cookie';
   await new configured.NewsService().getNewsUserList(['2657407918']);

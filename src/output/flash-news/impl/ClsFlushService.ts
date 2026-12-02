@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { CancelTokenSource } from 'axios';
 import { plainText } from '../../../shared/presentation';
 import { formatDateTime } from '../../../shared/utils';
 import type FlashNewsDaemon from '../FlashNewsDaemon';
@@ -16,7 +16,7 @@ type Telegraph = {
 
 export default class ClsFlushService extends NewsFlushServiceAbstractClass {
   private readonly seen = new Set<string>();
-  private readonly request = axios.CancelToken.source();
+  private request: CancelTokenSource | undefined;
   private timer?: NodeJS.Timeout;
   private stopped = false;
 
@@ -26,12 +26,15 @@ export default class ClsFlushService extends NewsFlushServiceAbstractClass {
   }
 
   private async poll() {
+    if (this.stopped) return;
+    const request = axios.CancelToken.source();
+    this.request = request;
     let delay = POLL_INTERVAL;
     try {
       const { data } = await axios.get(NEWS_URL, {
         headers: { Referer: 'https://www.cls.cn/', 'User-Agent': 'Mozilla/5.0' },
         timeout: 10_000,
-        cancelToken: this.request.token,
+        cancelToken: request.token,
       });
       if (this.stopped) return;
       if (data?.errno !== 0 || !Array.isArray(data.data?.roll_data)) {
@@ -47,6 +50,7 @@ export default class ClsFlushService extends NewsFlushServiceAbstractClass {
       delay = POLL_INTERVAL * 2;
       if (!this.stopped) console.warn('财联社电报获取失败', error instanceof Error ? error.message : error);
     } finally {
+      if (this.request === request) this.request = undefined;
       if (!this.stopped) this.timer = setTimeout(() => void this.poll(), delay);
     }
   }
@@ -72,6 +76,8 @@ export default class ClsFlushService extends NewsFlushServiceAbstractClass {
   destroy() {
     this.stopped = true;
     clearTimeout(this.timer);
-    this.request.cancel();
+    this.timer = undefined;
+    this.request?.cancel();
+    this.request = undefined;
   }
 }

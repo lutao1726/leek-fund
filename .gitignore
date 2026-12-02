@@ -13,3 +13,4 @@ template-packages/leek-center/.eslintcache
 !template-packages/leek-center/yarn.lock
 
 .idea
+.artifacts/

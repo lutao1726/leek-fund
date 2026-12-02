@@ -17,15 +17,17 @@ export class FetchBridge {
     try {
       const timeout = Math.min(30000, Math.max(1000, Number(options.timeout) || 15000));
       const response = await axios({ ...options, timeout, cancelToken: source.token });
-      if (!this.disposed && this.pending.has(sessionId)) {
+      if (!this.disposed && this.pending.get(sessionId) === source) {
         const { data, status, statusText, headers } = response;
         this.send({ sessionId, success: true, response: { data, status, statusText, headers } });
       }
     } catch (error) {
-      if (!this.disposed && this.pending.has(sessionId)) {
+      if (!this.disposed && this.pending.get(sessionId) === source) {
         this.send({ sessionId, success: false, response: { message: (error as Error).message } });
       }
-    } finally { this.pending.delete(sessionId); }
+    } finally {
+      if (this.pending.get(sessionId) === source) this.pending.delete(sessionId);
+    }
   }
 
   cancel(id: string) {

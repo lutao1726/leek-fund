@@ -4,6 +4,9 @@ import { useHistory } from 'react-router-dom';
 import type { MarketPage, MarketResult, MarketStock, StockProfile } from '../../../../../src/shared/market';
 import { useMarketActions, useMarketQuery, useMarketState } from '@/services/market';
 import { layoutMarketMap, MapTile, marketColor, marketDate, marketMoney, marketPercent } from '@/utils/market';
+import ResearchEntry from '@/components/research-entry';
+import BoardAgentEntry from '@/components/board-agent-entry';
+import StockInformation from '@/components/stock-info-panel/information';
 
 export function MarketStatus({ result, error }: { result?: MarketResult<any>; error?: string }) {
   return <Space direction="vertical" style={{ width: '100%', marginBottom: 12 }}>
@@ -12,7 +15,7 @@ export function MarketStatus({ result, error }: { result?: MarketResult<any>; er
   </Space>;
 }
 
-export function StockTable({ value, loading, onPage, onStock }: { value?: MarketPage<MarketStock>; loading: boolean; onPage: (page: number) => void; onStock: (code: string) => void }) {
+export function StockTable({ value, loading, onPage, onStock, boardCode }: { value?: MarketPage<MarketStock>; loading: boolean; onPage: (page: number) => void; onStock: (code: string) => void; boardCode?: string }) {
   const state = useMarketState(); const actions = useMarketActions();
   const availableTotal = value?.availableTotal ?? value?.total ?? 0;
   return <>
@@ -28,6 +31,7 @@ export function StockTable({ value, loading, onPage, onStock }: { value?: Market
       { title: '主力净流入', dataIndex: 'netInflow', render: value => <span style={{ color: marketColor(value) }}>{marketMoney(value)}</span> },
       { title: '换手率', dataIndex: 'turnoverRate', render: value => marketPercent(value) },
       { title: '自选', key: 'add', render: (_, row) => <Button size="small" disabled={state.watchedCodes.includes(row.code)} loading={actions.busy.includes(row.code)} onClick={() => { void actions.act('addStock', row.code); }}>{state.watchedCodes.includes(row.code) ? '已自选' : '加入自选'}</Button> },
+      ...(boardCode ? [{ title: '研究', key: 'research', render: (_: unknown, row: MarketStock) => <BoardAgentEntry code={boardCode} stockCode={row.code} /> }] : []),
     ]} />
   </>;
 }
@@ -51,7 +55,8 @@ export function MarketMap({ tiles, onSelect }: { tiles: MapTile[]; onSelect: (id
 export function StockProfileModal({ code, onClose }: { code?: string; onClose: () => void }) {
   const history = useHistory(); const query = useMarketQuery<StockProfile>('profile', { code }, 0, !!code);
   const state = useMarketState(); const actions = useMarketActions(); const data = query.result?.data;
-  return <Modal visible={!!code} width={850} title={data?.name || code || '个股详情'} onCancel={onClose} footer={[
+  return <Modal visible={!!code} destroyOnClose width={850} title={data?.name || code || '个股详情'} onCancel={onClose} footer={[
+    data && data.code === code && <ResearchEntry key="research" code={data.code} name={data.name} />,
     <Button key="refresh" loading={query.loading} onClick={query.refresh}>刷新资料</Button>,
     <Button key="add" type="primary" disabled={!code || state.watchedCodes.includes(code)} loading={!!code && actions.busy.includes(code)} onClick={() => { if (code) void actions.act('addStock', code); }}>{code && state.watchedCodes.includes(code) ? '已在自选' : '加入自选'}</Button>,
   ]}>
@@ -68,5 +73,6 @@ export function StockProfileModal({ code, onClose }: { code?: string; onClose: (
         <Space wrap>{data.concepts.map(name => <Tag key={name} style={{ cursor: 'pointer' }} onClick={() => { onClose(); history.push('/sector-boards?kind=concept&kw=' + encodeURIComponent(name)); }}>{name}</Tag>)}</Space>
       </> : <Empty description={query.loading ? '正在获取资料' : '暂无个股资料'} />}
     </Card>
+    {code && <StockInformation key={code} code={code} />}
   </Modal>;
 }

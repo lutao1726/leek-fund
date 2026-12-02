@@ -2,6 +2,8 @@ import { calculatePortfolio, Currency, currencyOf, equityCode, Position, Portfol
 import { calculateExposure, CurrencyExposure, ResearchJob, ResearchStatus, researchActive } from './research';
 import { NewsSource, normalizeNews, plainText } from './presentation';
 import { numericAmount } from './watchlist';
+import { ResearchWatchRule, ResearchWatchSummary, summarizeWatches } from './researchWatch';
+import type { AuthorFollowupState } from './authorFollowup';
 
 export interface SummaryQuote {
   code: string; name: string; price?: string | number; percent?: string | number;
@@ -33,6 +35,8 @@ export interface DailySummarySnapshot {
   news: { items: SummaryNews[]; cached: number; matched: number; today: number; updatedAt?: string };
   latestInspection?: { jobId: string; at: string; status: ResearchStatus; summary: string };
   quoteDates: string[]; notes: string[];
+  watches?: ResearchWatchSummary;
+  authorFollowups?: AuthorFollowupState;
 }
 
 /** Calendar dates are anchored to Shanghai, independent of the host's timezone. */
@@ -80,7 +84,7 @@ function codeToken(text: string, token: string) {
 
 export function buildDailySummary(input: {
   watched: string[]; positions: Position[]; quotes: SummaryQuote[]; jobs: readonly ResearchJob[];
-  news: SummaryNewsInput[]; now?: number; researchError?: string;
+  news: SummaryNewsInput[]; now?: number; researchError?: string; watches?: ResearchWatchRule[];
 }): DailySummarySnapshot {
   const now = input.now ?? Date.now();
   const date = summaryDate(now);
@@ -142,13 +146,15 @@ export function buildDailySummary(input: {
   const items = Array.from(news.values()).sort((a, b) => Number(b.matches.some(match => match.held)) - Number(a.matches.some(match => match.held)) || b.time - a.time);
   const reportStocks = new Set(rows.filter(row => row.latestReport).map(row => row.code));
   const relevantJobs = input.jobs.filter(job => job.request.stocks.some(stock => codes.includes(stock.code.toLowerCase())));
-  const inspection = relevantJobs.filter(job => job.kind === 'portfolio' && job.report).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const inspection = relevantJobs.filter(job => job.kind === 'portfolio' && !job.request.plan && job.report).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const notes = ['涨跌与成交额来自已有行情；成交额榜按币种分别查看，不代表相对历史放量。',
     '相关快讯来自共享缓存最近100条，按名称、代码或行业关键词关联，不表示影响已确认；空列表不代表没有新闻。',
     '摘要使用上海日期，各市场行情日期可能不同；休市时保留最近行情，不将采集时间当作交易时间。'];
   if (input.researchError) notes.push(input.researchError);
   const missing = rows.filter(row => row.price === undefined).length;
-  return { date, generatedAt: new Date(now).toISOString(), rows, currencies,
+  const watches = summarizeWatches(input.watches || [], now);
+  watches.items = watches.items.map(rule => ({ ...rule, reportAvailable: input.jobs.some(job => job.id === rule.jobId) }));
+  return { date, generatedAt: new Date(now).toISOString(), rows, currencies, watches,
     counts: { watched: watched.size, held: held.size, quoted: rows.length - missing, missing,
       moving: rows.filter(row => row.percent !== undefined && Math.abs(row.percent) >= 3).length,
       researched: reportStocks.size, activeResearch: relevantJobs.filter(job => researchActive(job.status)).length },

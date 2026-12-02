@@ -18,6 +18,41 @@ function load(file, mocks, timers = {}) {
 function defer() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 
 async function main() {
+  const forexRequests = [];
+  const forexState = {};
+  const { ForexService } = load('src/explorer/forexService.ts', {
+    axios: { default: { get: (_url, options) => {
+      const gate = defer(); forexRequests.push({ gate, options }); return gate.promise;
+    } } },
+    cheerio: require('cheerio'),
+    '../shared/leekTreeItem': { LeekTreeItem: class { constructor(info) { this.info = info; } } },
+    '../shared/typed': { TreeItemType: { FOREX: 'forex' } },
+    './leekService': { LeekService: class { showLabel = true; } },
+    '../globalState': { default: forexState },
+  });
+  const forex = new ForexService({});
+  const forexFirst = forex.getData();
+  const forexDuplicate = forex.getData();
+  assert.equal(forexFirst, forexDuplicate);
+  assert.equal(forexRequests.length, 1);
+  assert.equal(forexRequests[0].options.timeout, 8000);
+  const forexHtml = price => `<table></table><table><tr><td>美元</td><td>${price}</td><td>700</td><td>720</td><td>720</td><td>710</td><td>2026-11-30</td><td>10:00</td></tr></table>`;
+  forexRequests[0].gate.resolve({ data: forexHtml(710) });
+  const forexRows = await forexFirst;
+  assert.equal(forexRows[0].info.spotBuyPrice, 710);
+  const forexFailed = forex.getData();
+  forexRequests[1].gate.reject(Error('offline'));
+  assert.equal(await forexFailed, forexRows);
+  assert.equal(forexState.forexList[0].spotBuyPrice, 710);
+  const forexEmpty = forex.getData();
+  forexRequests[2].gate.resolve({ data: '<html>upstream unavailable</html>' });
+  assert.equal(await forexEmpty, forexRows);
+  const forexRecovery = forex.getData();
+  forexRequests[3].gate.resolve({ data: forexHtml(715) });
+  assert.equal((await forexRecovery)[0].info.spotBuyPrice, 715);
+  assert.equal(forexState.forexList[0].spotBuyPrice, 715);
+  console.log('PASS forex coalesces requests, bounds timeout, retains quotes on failure and recovers');
+
   const requests = [];
   const industry = defer();
   const axios = { get(url) { requests.push(url); if (url.includes('eastmoney')) return industry.promise; return Promise.resolve({ data: '' }); } };
@@ -84,6 +119,76 @@ async function main() {
   assert.equal(fallback.stockList[0].info.price, '10');
   console.log('PASS failed market retains last known quote');
 
+  const xgbTimers = new Map(), xgbRequests = [], xgbPublished = [], xgbCancellations = [];
+  let xgbTimerId = 0;
+  let xgbToken = defer();
+  const XuanGuBao = load('src/output/flash-news/impl/XuanGuBaoFLushServices.ts', {
+    axios: { default: {
+      CancelToken: { source: () => {
+        const token = {};
+        return { token, cancel: () => xgbCancellations.push(token) };
+      } },
+      get: (_url, options) => { const gate = defer(); xgbRequests.push({ gate, options }); return gate.promise; },
+    } },
+    '../NewsFlushServiceAbstractClass': { default: class { print(text) { xgbPublished.push(text); } } },
+    '../../../shared/utils': { formatDateTime: () => 'now' },
+    '../../../shared/xgbAuth': { getXuanGuBaoIvankaToken: () => xgbToken.promise },
+  }, {
+    setTimeout: (fn, delay) => { xgbTimers.set(++xgbTimerId, { fn, delay }); return xgbTimerId; },
+    clearTimeout: id => xgbTimers.delete(id),
+  }).default;
+  const flushXgb = () => new Promise(resolve => setImmediate(resolve));
+  const stoppedBeforeAuth = new XuanGuBao({});
+  stoppedBeforeAuth.destroy();
+  xgbToken.resolve('test-only-token');
+  await flushXgb();
+  assert.equal(xgbRequests.length, 0, 'destroyed services cannot start a request after authentication');
+  assert.equal(xgbCancellations.length, 0, 'authentication waits have no in-flight HTTP request to cancel');
+  assert.equal(xgbTimers.size, 0);
+
+  xgbToken = defer(); xgbToken.resolve('test-only-token');
+  const stoppedDuringRequest = new XuanGuBao({});
+  await flushXgb();
+  assert.ok(xgbRequests[0].options.cancelToken);
+  stoppedDuringRequest.destroy();
+  xgbRequests[0].gate.resolve({ data: { code: 20000, data: { next_cursor: 'late', messages: [
+    { id: 1, title: 'late', summary: '', impact: 0, created_at: 1 },
+  ] } } });
+  await flushXgb();
+  assert.equal(xgbPublished.length, 0, 'late responses cannot repopulate news after destruction');
+  assert.equal(stoppedDuringRequest.next_cursor, '');
+  assert.equal(xgbTimers.size, 0);
+
+  const pollingNews = new XuanGuBao({});
+  await flushXgb();
+  xgbRequests[1].gate.resolve({ data: { code: 20000, data: { next_cursor: 'current', messages: [
+    { id: 2, title: 'current', summary: '', impact: 0, created_at: 2 },
+  ] } } });
+  await flushXgb();
+  assert.equal(xgbPublished.length, 1);
+  assert.equal(xgbTimers.size, 1);
+  const nextPoll = xgbTimers.values().next().value;
+  assert.equal(nextPoll.delay, 10000);
+  xgbTimers.clear();
+  const polling = nextPoll.fn();
+  await flushXgb();
+  pollingNews.destroy();
+  xgbRequests[2].gate.reject(Error('cancelled'));
+  await polling;
+  assert.equal(xgbTimers.size, 0);
+  assert.equal(xgbPublished.length, 1);
+
+  const stoppedBetweenPolls = new XuanGuBao({});
+  await flushXgb();
+  xgbRequests[3].gate.resolve({ data: { code: 20000, data: { next_cursor: 'empty', messages: [] } } });
+  await flushXgb();
+  assert.equal(xgbTimers.size, 1);
+  stoppedBetweenPolls.destroy();
+  assert.equal(xgbTimers.size, 0, 'destroying an idle poller clears its next refresh');
+  assert.equal(new Set(xgbRequests.map(request => request.options.cancelToken)).size, 4, 'each polling request gets its own cancellation token');
+  assert.deepEqual(xgbCancellations, [xgbRequests[0].options.cancelToken, xgbRequests[2].options.cancelToken], 'destruction cancels only in-flight requests, never completed requests');
+  console.log('PASS news polling cancels HTTP work, ignores late authentication/responses and clears scheduled refreshes');
+
   const activeIntervals = new Set(), activeTimeouts = new Set(); let sequence = 0;
   class Socket { constructor() { this.handlers = {}; } addEventListener(name, fn) { this.handlers[name] = fn; } removeAllListeners() {} close() {} send() {} }
   Socket.OPEN = 1;
@@ -121,10 +226,49 @@ async function main() {
   tokenChange({ key: 'jin10-token' });
   await flush();
   assert.equal(history.length, 1);
+  const frame = value => {
+    const body = Buffer.from(JSON.stringify(value));
+    const result = Buffer.alloc(4 + body.length);
+    result.writeUInt16LE(1000, 0); result.writeUInt16LE(body.length, 2); body.copy(result, 4);
+    return result;
+  };
+  const validMessage = { id: 'live', type: 0, action: 1, channel: [1], time: '2026-12-01T12:00:00+08:00', data: { content: '有效快讯' } };
+  for (const invalid of [null, { ...validMessage, type: 99 }, { ...validMessage, channel: null },
+    { ...validMessage, time: 'bad' }, { ...validMessage, id: undefined },
+    { ...validMessage, data: { content: '<b></b>' } }]) news.processData(frame(invalid));
+  news.processData(Buffer.alloc(2));
+  const truncated = frame(validMessage); news.processData(truncated.subarray(0, truncated.length - 1));
+  assert.equal(history.length, 1, 'invalid frames cannot publish or consume the valid message ID');
+  news.processData(frame(validMessage));
+  news.processData(frame(validMessage));
+  assert.equal(history.length, 2, 'valid messages publish once after malformed messages');
+  news.processData(frame({ ...validMessage, id: 'economic', type: 1, data: { name: '经济指标', actual: 0 } }));
+  assert.equal(history.length, 3);
   news.ws.handlers.open(); news.openSocket(); news.ws.handlers.open();
   assert.equal(activeIntervals.size, 1);
-  news.ws.handlers.close(); assert.equal(activeTimeouts.size, 1);
+  const oldSocket = news.ws;
+  oldSocket.handlers.close(); assert.equal(activeTimeouts.size, 1);
+  assert.equal(activeIntervals.size, 0, 'disconnect stops heartbeat immediately');
+  news.openSocket();
+  assert.equal(activeTimeouts.size, 0, 'manual reopen cancels pending reconnect');
+  news.ws.handlers.open();
+  news.ws.handlers.open();
+  assert.equal(activeIntervals.size, 1, 'duplicate open events cannot leak heartbeat timers');
+  oldSocket.handlers.open();
+  oldSocket.handlers.close();
+  assert.equal(activeIntervals.size, 1, 'stale socket events cannot affect the replacement');
+  assert.equal(activeTimeouts.size, 0);
+  const finalSocket = news.ws;
+  finalSocket.handlers.close();
   news.destroy(); assert.equal(activeIntervals.size, 0); assert.equal(activeTimeouts.size, 0);
+  finalSocket.handlers.open();
+  finalSocket.handlers.close();
+  news.publishHistory([{ ...historyEntry, id: 'late-history' }]);
+  tokenChange({ key: 'jin10-token' });
+  await flush();
+  assert.equal(history.length, 3, 'disposed services never publish history');
+  assert.equal(activeIntervals.size, 0);
+  assert.equal(activeTimeouts.size, 0);
   assert.equal(tokenListenerDisposed, true);
   console.log('PASS reconnect and destroy clean up heartbeat and reconnect timers');
   const { QuoteUpdates } = load('src/shared/quoteUpdates.ts', {});
@@ -162,6 +306,19 @@ async function main() {
   const closing = bridge.request('d', {}, 1000).catch(error => error);
   bridge.dispose(); assert.match((await closing).message, /关闭/); assert.equal(timers.size, 0);
   assert.equal(bridge.size, 0);
+  const messageCount = messages.length;
+  await assert.rejects(bridge.request('after-close', {}, 1000), /关闭/);
+  assert.equal(messages.length, messageCount);
+  assert.equal(timers.size, 0);
+  const duplicateBridge = new RequestBridge((command, data) => messages.push({ command, data }));
+  const original = duplicateBridge.request('same', {}, 1000);
+  await assert.rejects(duplicateBridge.request('same', {}, 1000), /ID/);
+  assert.equal(duplicateBridge.size, 1);
+  assert.equal(timers.size, 1);
+  duplicateBridge.receive({ sessionId: 'same', success: true, response: 'original' });
+  assert.equal(await original, 'original');
+  assert.equal(timers.size, 0);
+  duplicateBridge.dispose();
   console.log('PASS bridge success, timeout, late replies, abort and page-close cleanup');
 
   const outbound = [], requests2 = [];
@@ -179,6 +336,25 @@ async function main() {
   backendBridge.dispose(); requests2[1].gate.reject(Error('cancelled')); await disposed;
   assert.equal(outbound.length, 0); assert.equal(cancellations, 2);
   console.log('PASS backend cancels HTTP work and suppresses replies after disposal');
+
+  for (const lateFailure of [false, true]) {
+    const replies = [];
+    const reused = new FetchBridge(reply => replies.push(reply));
+    const oldIndex = requests2.length;
+    const old = reused.request({ sessionId: 'reused', url: '/old' });
+    reused.cancel('reused');
+    const current = reused.request({ sessionId: 'reused', url: '/current' });
+    if (lateFailure) requests2[oldIndex].gate.reject(Error('late failure'));
+    else requests2[oldIndex].gate.resolve({ data: 'late', status: 200 });
+    await old;
+    assert.equal(replies.length, 0, 'cancelled request cannot reply for its replacement');
+    requests2[oldIndex + 1].gate.resolve({ data: 'current', status: 200 });
+    await current;
+    assert.equal(replies.length, 1, 'old cleanup cannot remove the replacement');
+    assert.equal(replies[0].response.data, 'current');
+    reused.dispose();
+  }
+  console.log('PASS reused request IDs ignore cancelled responses and preserve replacement requests');
 
   let servers = 0, closes = 0, destroyed = 0, server;
   const { EventEmitter } = require('events');

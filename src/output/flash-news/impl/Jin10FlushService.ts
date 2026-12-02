@@ -33,6 +33,7 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   }
 
   private async loadHistory() {
+    if (this.isDone) return;
     this.historyRequest?.abort();
     const request = new AbortController();
     this.historyRequest = request;
@@ -50,6 +51,7 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   }
 
   publishHistory(entries: Jin10Flash[]) {
+    if (this.isDone) return;
     for (const entry of [...entries].sort((left, right) => left.time - right.time)) {
       if (!this.rememberId(entry.id)) continue;
       const url = `https://flash.jin10.com/detail/${entry.id}`;
@@ -70,6 +72,8 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
   }
   openSocket() {
     if (this.isDone) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
     if (this.ws) {
@@ -81,6 +85,7 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
     this.ws = ws;
     ws.binaryType = 'arraybuffer';
     ws.addEventListener('message', (msg: { data: Iterable<number> }) => {
+      if (this.isDone || this.ws !== ws) return;
       try {
         this.processData(Buffer.from(new Uint8Array(msg.data)));
       } catch (err) {
@@ -88,17 +93,22 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
       }
     });
     ws.addEventListener('open', () => {
+      if (this.isDone || this.ws !== ws) return;
       console.log('金十快讯 ws 打开');
       this.sendHeartbeat();
     });
 
     ws.addEventListener('error', (err: any) => {
+      if (this.isDone || this.ws !== ws) return;
       globalState.telemetry.sendEvent('error:jin10Service', { error: err });
       console.log("🚀 ~ 金十快讯 ws 错误：Jin10FlushService ~ ws.addEventListener ~ err:", err);
     });
 
     ws.addEventListener('close', () => {
+      if (this.isDone || this.ws !== ws) return;
       console.log('金十快讯 ws 关闭');
+      if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = undefined;
       if (!this.isDone) {
         this.ws = void 0;
         this.reconnectTimer = setTimeout(() => { this.reconnectTimer = undefined; if (!this.isDone) this.init(); }, 10000);
@@ -106,16 +116,21 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
     });
   }
   destroy() {
+    if (this.isDone) return;
     console.log('销毁 金十 快讯服务');
     this.isDone = true;
     this.tokenChanges.dispose();
     this.historyRequest?.abort();
     this.heartbeatTimer && clearInterval(this.heartbeatTimer);
     this.reconnectTimer && clearTimeout(this.reconnectTimer);
+    this.heartbeatTimer = undefined;
+    this.reconnectTimer = undefined;
     this.ws?.close();
+    this.ws = undefined;
   }
   pause() { }
   private sendHeartbeat() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return false;
@@ -131,21 +146,29 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
     return /^<a.*?>\s*<img.*?\/><\/a>$/.test(content);
   }
   private processData(bf: Buffer) {
+    if (this.isDone || bf.length < 4) return;
     const type = bf.readUInt16LE();
     const dataLen = bf.readUInt16LE(2);
+    if (dataLen > bf.length - 4) return;
     if (type === MSG_NEWS_FLASH) {
       const data = JSON.parse(bf.toString('utf-8', 4, 4 + dataLen));
-      console.log('金十快讯: ', data);
+      if (!data || typeof data !== 'object') return;
       const { type, time, id, action, channel } = data;
       if (
         action !== 1 ||
+        !Array.isArray(channel) ||
         !(channel.includes(1) || channel.includes(5)) ||
-        this.isAD(data.data.content) ||
-        !this.rememberId(String(id))
+        (type !== 0 && type !== 1) ||
+        !data.data || typeof data.data !== 'object' ||
+        !((typeof id === 'string' && id.trim()) || (typeof id === 'number' && Number.isSafeInteger(id)))
       )
         return;
-      // console.log('data: ', data);
-      // if (!important) return; // 去掉判断显示更多的内容
+      const publishedAt = new Date(time).getTime();
+      if (!Number.isFinite(publishedAt)) return;
+      if (type === 0 && (typeof data.data.content !== 'string' ||
+        !data.data.content.replace(/<[^>]*>/g, '').trim() || this.isAD(data.data.content))) return;
+      if (type === 1 && (typeof data.data.name !== 'string' || !data.data.name.trim())) return;
+      if (!this.rememberId(String(id))) return;
 
       const contentSuffix = `（https://flash.jin10.com/detail/${id}）\r\n[金十快讯 - ${time}]`;
 
@@ -155,15 +178,15 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
           this.print(`${content}${contentSuffix}`, {
             type: 'jin10',
             data,
-            time: new Date(data.time).getTime(),
+            time: publishedAt,
           });
       }
       if (type === 1) {
-        const { country, time_period, name, actual, unit } = data.data;
+        const { country = '', time_period = '', name, actual = '', unit = '' } = data.data;
         this.print(`${country}${time_period}${name}:${actual}${unit}${contentSuffix}`, {
           type: 'jin10',
           data,
-          time: new Date(data.time).getTime(),
+          time: publishedAt,
         });
       }
     }

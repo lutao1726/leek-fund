@@ -2,6 +2,7 @@ import { LeekTreeItem } from '@/../types/shim-background';
 import { Space } from 'antd';
 import { updownClassName } from '@/utils/common';
 import { classes } from '@/utils/ui';
+import ResearchEntry from '@/components/research-entry';
 
 export default function StockInfoHeader({ stock }: { stock: LeekTreeItem }) {
   const { info } = stock;
@@ -11,6 +12,7 @@ export default function StockInfoHeader({ stock }: { stock: LeekTreeItem }) {
         <div className="stock-info-name">{info.name}</div>
         <div className="stock-info-code">{info.symbol}</div>
         <Space style={{ marginLeft: 20 }}>
+          <ResearchEntry code={info.code} name={info.name} />
           {/* <Button size="small">价格预警</Button> */}
         </Space>
       </div>

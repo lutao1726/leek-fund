@@ -4,6 +4,7 @@ import { useHistory } from 'react-router-dom';
 import type { DailySummarySnapshot, SummaryRow } from '../../../../src/shared/dailySummary';
 import { postMessage } from '@/utils/common';
 import { filterSummaryNews, filterSummaryRows } from '@/utils/dailySummary';
+import ResearchWatches from '@/components/research-watches';
 
 const money = (value?: number) => value === undefined ? '—' : value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const gain = (value?: number, suffix = '') => <span className={value === undefined ? '' : value > 0 ? 'red' : value < 0 ? 'green' : ''}>{value === undefined ? '—' : `${value > 0 ? '+' : ''}${money(value)}${suffix}`}</span>;
@@ -29,6 +30,7 @@ export default function DailySummary() {
       const { command, data } = event.data || {};
       if (command === 'dailySummarySnapshot') { setSnapshot(data); }
       if (command === 'dailySummaryError') { setError(data); setRefreshing(false); }
+      if (command === 'researchWatchError') setError(data.error);
       if (command === 'dailySummaryRefreshing') setRefreshing(data === true);
     };
     window.addEventListener('message', receive);
@@ -71,6 +73,10 @@ export default function DailySummary() {
         <Typography.Text type="secondary">行情日 {total.dates.join('、') || '未提供'}</Typography.Text>
       </Card></Col>)}</Row>
       {snapshot.latestInspection && <Card size="small" title="最近可用持仓巡检" extra={<Button type="link" onClick={() => openReport(snapshot.latestInspection!.jobId)}>查看巡检</Button>} style={{ marginBottom: 20 }}><Typography.Paragraph ellipsis={{ rows: 3, expandable: true }}>{snapshot.latestInspection.summary}</Typography.Paragraph><Typography.Text type="secondary">{timestamp(snapshot.latestInspection.at)} · 历史快照，当前持仓可能已变化</Typography.Text></Card>}
+      {!!snapshot.watches?.items.length && <Card title="研究条件跟踪与复盘" extra={<Button type="link" onClick={() => history.push('/research')}>管理观察与复盘</Button>} style={{ marginBottom: 20 }}>
+        <Space wrap style={{ marginBottom: 12 }}><Tag>待核验 {snapshot.watches.pending}</Tag><Tag color="green">今日价格命中 {snapshot.watches.matchedToday}</Tag><Tag color="orange">到期未记录触发 {snapshot.watches.expired}</Tag><Tag>今日已复盘 {snapshot.watches.reviewedToday}</Tag></Space>
+        <ResearchWatches rules={snapshot.watches.items} onReport={openReport} />
+      </Card>}
       <Card title="自选与持仓变化" style={{ marginBottom: 20 }}>
         <Space wrap style={{ marginBottom: 16 }}>
           <Select aria-label="标的范围" value={scope} onChange={setScope} style={{ width: 130 }} options={[{ value: 'all', label: '全部标的' }, { value: 'watched', label: '仅自选' }, { value: 'held', label: '仅持仓' }]} />

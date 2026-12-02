@@ -6,75 +6,108 @@ import stockTrendPic from './stockTrendPic';
 import globalState from '../globalState';
 import { getEastMoneyHost } from './proxyService/proxyConfig';
 import { installBossMode } from './bossMode';
+import { TrendSnapshot, watchStockTrend } from '../service/stockTrendData';
+import { localTrendMarkup, localTrendScript, localTrendStyles } from './localStockTrend';
 
-const pictureActions = new WeakMap<WebviewPanel, { id: string; open: () => void }>();
+interface TrendSession {
+  id: string;
+  code: string;
+  symbol: string;
+  openPicture: () => void;
+  watch?: AbortController;
+  snapshot?: TrendSnapshot;
+  detailsVersion: number;
+}
 
-async function stockTrend(code: string, name: string, stockCode: string) {
-  if (['0dji', '0ixic', '0inx'].includes(code)) {
-    return stockTrendPic(code, name, stockCode);
-  }
-  if (/^恒生.*指数$/.test(name)) {
-    return stockTrendPic(code, name, stockCode);
+const sessions = new WeakMap<WebviewPanel, TrendSession>();
+
+async function detailsUrl(code: string, stockCode: string) {
+  if (/^(nf|hf)_/.test(stockCode)) {
+    return `https://finance.sina.com.cn/futures/quotes/${encodeURIComponent(stockCode.slice(3).toUpperCase())}.shtml`;
   }
   await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
-  stockCode = stockCode.toLowerCase();
-  const pictureStockCode = stockCode;
-  let market = '1';
-  if (stockCode.indexOf('hk') === 0) {
-    market = '116';
-  } else if (stockCode.indexOf('gb_') === 0) {
-    stockCode = stockCode.replace('gb_', '.');
-  } else if (stockCode.indexOf('usr_') === 0) {
-    stockCode = stockCode.replace('usr_', '');
-    market = '105';
-  } else {
-    market = stockCode.substring(0, 2) === 'sh' ? '1' : '0';
+  const market = stockCode.startsWith('sh') || stockCode.startsWith('gb_') ? '1' :
+    stockCode.startsWith('hk') ? '116' : stockCode.startsWith('usr_') ? '105' : '0';
+  const symbol = encodeURIComponent(code.slice(1));
+
+  if (globalState.kLineChartSwitch && (market === '1' || market === '0') &&
+      !stockCode.startsWith('sh000') && !stockCode.startsWith('sz399')) {
+    return `${getEastMoneyHost()}/basic/h5chart-iframe.html?code=${symbol}&market=${market}`;
   }
 
-  let mcid = market + '.' + code.substr(1);
-  let url = `${getEastMoneyHost()}/basic/full.html?mcid=${mcid}`;
+  return `${getEastMoneyHost()}/basic/full.html?mcid=${market}.${symbol}`;
+}
 
-  if (!!globalState.kLineChartSwitch) {
-    if (
-      (market === '1' || market === '0') &&
-      stockCode.indexOf('sh000') !== 0 &&
-      stockCode.indexOf('sz399') !== 0
-    ) {
-      // 沪深股票详情地址可查看盘前盘后指数、买五卖五、筹码分布
-      url = `${getEastMoneyHost()}/basic/h5chart-iframe.html?code=${code.substr(1)}&market=${market}`;
-    }
+function stopWatch(session?: TrendSession) {
+  session?.watch?.abort();
+  if (session) session.watch = undefined;
+}
+
+function stockTrend(code: string, name: string, stockCode: string) {
+  if (['0dji', '0ixic', '0inx'].includes(code) || /^恒生.*指数$/.test(name)) {
+    return stockTrendPic(code, name, stockCode);
   }
-
-  // TODO：问题1. 需要选择合适的显示页面。上面的 eastmoney 网站不支持期货，market 113在这个网页上不支持。
-  // 问题 2. 如果选用东财传统网页，存在交易代码不一致问题。例如甲醇 `MA2201` 在东财上的代码为 `MA201`，`PVC又是 v2201`
-  // 直接采用新浪财经网址，去除 nf的显示
-  const isFuture = /nf_/.test(stockCode) || /hf_/.test(stockCode);
-  if (isFuture) {
-    stockCode = stockCode.replace('nf_', '').replace('hf_', '').toUpperCase();
-    url = `https://finance.sina.com.cn/futures/quotes/${stockCode}.shtml`;
-  }
-
-  let tabTitle = !isFuture ? `股票实时走势(${code})` : `期货实时走势(${name})`;
+  const symbol = stockCode.toLowerCase();
+  const isFuture = /^(nf|hf)_/.test(symbol);
+  const local = /^(sh|sz|bj)\d{6}$/.test(symbol);
+  const hasPicture = !symbol.startsWith('hf_');
+  const tabTitle = !isFuture ? `股票实时走势(${code})` : `期货实时走势(${name})`;
   const panel = ReusedWebviewPanel.create('stockTrendWebview', tabTitle, ViewColumn.One, {
     enableScripts: true,
   });
 
-  if (!pictureActions.has(panel)) {
+  if (!sessions.has(panel)) {
     const listener = panel.webview.onDidReceiveMessage(message => {
-      const action = pictureActions.get(panel);
-      if (message?.command === 'stockTrendPicture' && action && message.id === action.id) {
-        action.open();
+      const session = sessions.get(panel);
+      if (!session || message?.id !== session.id) return;
+      if (message.command === 'stockTrendPicture') session.openPicture();
+      if (message.command === 'stockTrendStop') stopWatch(session);
+      if (message.command === 'stockTrendDetails') {
+        const version = ++session.detailsVersion;
+        void detailsUrl(session.code, session.symbol).then(url => {
+          if (sessions.get(panel) === session && session.detailsVersion === version) {
+            void panel.webview.postMessage({ command: 'stockTrendDetails', id: session.id, url });
+          }
+        });
+      }
+      if (message.command === 'stockTrendWatch' && panel.visible) {
+        if (session.watch && !message.restart) return;
+        stopWatch(session);
+        const watch = new AbortController();
+        session.watch = watch;
+        const publish = (snapshot: TrendSnapshot | undefined, status: 'live' | 'polling' | 'error') => {
+          if (session.watch !== watch || watch.signal.aborted) return;
+          session.snapshot = snapshot ?? session.snapshot;
+          void panel.webview.postMessage({ command: 'stockTrendUpdate', id: session.id, snapshot: session.snapshot, status });
+        };
+        void watchStockTrend(session.symbol, watch.signal, publish, session.snapshot).catch(error => {
+          if (!watch.signal.aborted) {
+            console.error('Stock trend request failed:', error);
+            publish(undefined, 'error');
+            stopWatch(session);
+          }
+        });
       }
     });
-    panel.onDidDispose(() => listener.dispose());
+    const visibility = panel.onDidChangeViewState(() => {
+      if (!panel.visible) stopWatch(sessions.get(panel));
+    });
+    panel.onDidDispose(() => {
+      stopWatch(sessions.get(panel));
+      sessions.delete(panel);
+      listener.dispose();
+      visibility.dispose();
+    });
   }
-  const pictureId = randomBytes(16).toString('hex');
-  // The existing image view supports domestic futures only.
-  const hasPicture = !pictureStockCode.startsWith('hf_');
-  pictureActions.set(panel, {
-    id: pictureId,
-    open: () => {
-      if (hasPicture) stockTrendPic(code, name, pictureStockCode);
+  stopWatch(sessions.get(panel));
+  const viewId = randomBytes(16).toString('hex');
+  sessions.set(panel, {
+    id: viewId,
+    code,
+    symbol,
+    detailsVersion: 0,
+    openPicture: () => {
+      if (hasPicture) stockTrendPic(code, name, symbol);
     },
   });
 
@@ -113,19 +146,20 @@ async function stockTrend(code: string, name: string, stockCode: string) {
     }
     .chart-actions button:hover { background: var(--vscode-button-secondaryHoverBackground); }
     .chart-actions button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+    ${local ? localTrendStyles : ''}
     </style>
   </head>
   <body>
     <div class="chart-actions">
-      <span>图表迟迟未显示？</span>
+      ${local ? '<button id="toggle-trend-details" type="button" aria-expanded="false">完整行情 / K 线</button>' : ''}
       <button id="retry-chart" type="button">重试</button>
       ${hasPicture ? '<button id="open-chart-picture" type="button">图片版</button>' : ''}
     </div>
-    <div style="overflow-x:auto">
+    ${local ? localTrendMarkup : ''}
+    <div id="trend-details" style="overflow-x:auto" ${local ? 'hidden' : ''}>
       <iframe
       id="stock-chart"
       title="实时走势图"
-      src="${url}"
       frameborder="0"
       style="width: 100%; min-width: 1320px; height: 900px"
     ></iframe>
@@ -135,13 +169,54 @@ async function stockTrend(code: string, name: string, stockCode: string) {
 
   `;
   installBossMode(panel, `
+    const viewId = ${JSON.stringify(viewId)};
+    const post = (command, options) => api.postMessage({ command, id: viewId, ...options });
+    const local = ${local};
+    const details = document.getElementById('trend-details');
+    ${local ? localTrendScript : ''}
+    const toggle = document.getElementById('toggle-trend-details');
+    const requestDetails = () => post('stockTrendDetails');
+    toggle?.addEventListener('click', () => {
+      const show = details.hidden;
+      details.hidden = !show;
+      document.getElementById('local-trend').hidden = show;
+      toggle.textContent = show ? '返回分时走势' : '完整行情 / K 线';
+      toggle.setAttribute('aria-expanded', String(show));
+      if (show) {
+        post('stockTrendStop');
+        requestDetails();
+      } else {
+        document.getElementById('stock-chart').removeAttribute('src');
+        post('stockTrendWatch');
+        drawTrend();
+      }
+    });
     document.getElementById('retry-chart').addEventListener('click', () => {
-      const chart = document.getElementById('stock-chart');
-      chart.replaceWith(chart.cloneNode());
+      if (!details.hidden) { requestDetails(); return; }
+      trendStatus.textContent = '正在重新请求分时行情…';
+      post('stockTrendWatch', { restart: true });
     });
     document.getElementById('open-chart-picture')?.addEventListener('click', () => {
-      api.postMessage({ command: 'stockTrendPicture', id: ${JSON.stringify(pictureId)} });
+      post('stockTrendPicture');
     });
+    window.addEventListener('message', event => {
+      const message = event.data;
+      if (message?.id !== viewId) return;
+      if (message.command === 'stockTrendUpdate' && details.hidden) updateTrend(message);
+      if (message.command === 'stockTrendDetails' && !details.hidden) {
+        const chart = document.getElementById('stock-chart');
+        const replacement = chart.cloneNode();
+        replacement.src = message.url;
+        chart.replaceWith(replacement);
+      }
+    });
+    if (local) {
+      const syncVisibility = () => {
+        post(document.hidden || !details.hidden ? 'stockTrendStop' : 'stockTrendWatch');
+      };
+      document.addEventListener('visibilitychange', syncVisibility);
+      syncVisibility();
+    } else requestDetails();
   `);
 }
 

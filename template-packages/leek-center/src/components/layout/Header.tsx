@@ -25,12 +25,15 @@ export default function LHeader() {
         selectedKeys={['/' + location.pathname.split('/')[1]]}
       >
         <Menu.Item key="/daily-summary">今日摘要</Menu.Item>
+        <Menu.Item key="/market-overview">行情总览</Menu.Item>
         <Menu.Item key="/my-stocks">我的自选</Menu.Item>
         <Menu.Item key="/portfolio">资产</Menu.Item>
         <Menu.Item key="/research">AI 研究</Menu.Item>
+        <Menu.Item key="/author-review">作者复盘</Menu.Item>
         <Menu.Item key="/agent">LeekAgent</Menu.Item>
         <Menu.Item key="/learning">学习专栏</Menu.Item>
         <Menu.Item key="/news">新闻快讯</Menu.Item>
+        <Menu.Item key="/stock-events">自选股事件</Menu.Item>
         <Menu.Item key="/stock-changes">个股异动</Menu.Item>
         <Menu.Item key="/limit-up">短线连板</Menu.Item>
         <Menu.Item key="/market-map">大盘云图</Menu.Item>

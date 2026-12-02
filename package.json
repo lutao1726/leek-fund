@@ -2,7 +2,7 @@
   "name": "leek-fund",
   "displayName": "韭菜盒子",
   "description": "韭菜盒子，VSCode 里也可以看股票实时数据，做最好用的投资插件",
-  "version": "3.23.6",
+  "version": "4.4.3",
   "author": "Nicky Lao <giscafer@outlook.com>",
   "repository": {
     "type": "git",
@@ -178,7 +178,7 @@
       },
       {
         "command": "leek-fund.aiStockAnalysis",
-        "title": "AI分析股票(供AI分析的内容有该股票的复权日线数据+雪球资讯+韭研公社)",
+        "title": "AI分析股票（历史日线与资讯，以实际获取的来源为准）",
         "icon": "$(lightbulb)"
       },
       {
@@ -381,6 +381,11 @@
         "command": "leek-fund.openLimitUp",
         "title": "LeekFund: 短线连板",
         "icon": "$(graph-line)"
+      },
+      {
+        "command": "leek-fund.openMarketOverview",
+        "title": "LeekFund: 行情总览与题材发现",
+        "icon": "$(dashboard)"
       },
       {
         "command": "leek-fund.openAgent",
@@ -1003,6 +1008,10 @@
             "description": "scan"
           },
           {
+            "name": "board",
+            "description": "核对 BK 板块及指定个股的研究依据"
+          },
+          {
             "name": "brief",
             "description": "brief"
           }
@@ -1023,17 +1032,25 @@
     "release": "standard-version",
     "check": "tsc --noEmit -p ./ && tsc --noEmit -p template-packages/leek-center",
     "test:core": "node scripts/test-core.js",
+    "test:stock-information": "node scripts/test-stock-information.js",
     "test:market": "node scripts/test-market.js",
-    "test:research": "node scripts/test-research.js",
+    "test:research": "node scripts/test-daily-history.js && node scripts/test-research.js && node scripts/test-research-comparison.js && node scripts/test-research-history.js",
+    "test:author-review": "node scripts/test-author-review.js",
+    "test:author-consensus": "node scripts/test-author-consensus.js",
     "test:summary": "node scripts/test-daily-summary.js",
     "test:dashboard": "node scripts/test-dashboard.js",
     "build:webview": "npm --prefix ./template-packages/leek-center run build --ignore-scripts",
     "build": "npm run compile && npm run build:webview",
+    "build:isolated": "node scripts/build-isolated.js",
+    "package:isolated": "node scripts/build-isolated.js --package",
+    "test:isolated-build": "node scripts/test-isolated-build.js",
     "test:performance": "node scripts/test-performance.js",
     "test:ui": "npm --prefix ./template-packages/leek-center test -- --watchAll=false --runInBand",
     "test:presentation": "node scripts/test-presentation.js",
-    "test:agent": "node scripts/test-agent.js",
-    "test:agent-skills": "node scripts/test-agent-skills.js"
+    "test:news": "node scripts/test-news-polling.js && node scripts/test-news-daemon.js && node scripts/test-flash-news-service.js && node scripts/test-news-webviews.js && node scripts/test-xueqiu-news.js && node scripts/test-xueqiu-transport.js && node scripts/test-presentation.js && node scripts/test-performance.js",
+    "test:agent": "node scripts/test-agent.js && node scripts/test-agent-evidence.js && node scripts/test-agent-export.js",
+    "test:agent-skills": "node scripts/test-agent-skills.js",
+    "test:ai-lifecycle": "node scripts/test-ai-lifecycle.js"
   },
   "husky": {
     "hooks": {

@@ -1,17 +1,29 @@
 import { Webview, workspace, window } from 'vscode';
 import OpenAI from 'openai';
-import axios from 'axios';
+import { ResearchData } from '../../service/researchData';
 import { parseAiKeys, requestWithAiKeys } from '../../shared/aiKeys';
 import { fetchJYGNewsByCode } from '../jiuyangongshe-news';
 import { FlashNewsService } from './flash-news-service';
 
+class AiConfigError extends Error {}
+
 export class AiService {
   private aiStockAnalysisInProgress = false;
+  private stockRequest?: AbortController;
+  private disposed = false;
+  private requests = new Set<AbortController>();
+  private chat?: { id?: string; content: string; controller: AbortController; task?: Promise<void> };
 
-  constructor(private webview: Webview, private flashNewsService: FlashNewsService) {}
+  constructor(private webview: Webview | null, private flashNewsService: FlashNewsService,
+    private researchData = new ResearchData()) {}
+
+  private post(message: object) {
+    if (!this.disposed) this.webview?.postMessage(message);
+  }
 
   async handleMessage(message: any) {
-    switch (message.command) {
+    if (this.disposed) return;
+    switch (message?.command) {
       case 'getAiConfig':
         this.getAiConfig();
         break;
@@ -19,11 +31,12 @@ export class AiService {
         this.updateAiConfig(message.data);
         break;
       case 'sendAIMessage':
-        this.handleChat(message.data);
-        break;
+        return this.handleChat(message.data);
+      case 'cancelAIMessage':
+        if (this.chat?.id === message.data) this.chat?.controller.abort();
+        return;
       case 'analyzeStock':
-        this.handleStockAnalysis(message.data);
-        break;
+        return this.handleStockAnalysis(message.data);
     }
   }
 
@@ -34,7 +47,7 @@ export class AiService {
       baseUrl: '',
       model: '',
     };
-    this.webview.postMessage({
+    this.post({
       command: 'aiConfig',
       data: { ...aiConfig, aiStockHistoryRange: config.get('leek-fund.aiStockHistoryRange', '3m') }
     });
@@ -47,39 +60,45 @@ export class AiService {
       config.update('leek-fund.aiConfig', aiConfig, true),
       ...(aiStockHistoryRange === undefined ? [] : [config.update('leek-fund.aiStockHistoryRange', aiStockHistoryRange, true)]),
     ]).then(() => {
-      this.webview.postMessage({ command: 'saveSuccess' });
+      this.post({ command: 'saveSuccess' });
     }, () => {
-      this.webview.postMessage({ command: 'saveAiConfigError', data: 'AI 配置保存失败，请重试' });
+      this.post({ command: 'saveAiConfigError', data: 'AI 配置保存失败，请重试' });
     });
   }
 
-  private async handleChat(userMessage: string) {
-    try {
-      const result = await this.send_ai(userMessage);
-      this.webview.postMessage({
-        command: 'aiResponse',
-        data: result
-      });
-    } catch (error) {
-      this.webview.postMessage({
-        command: 'aiResponse',
-        data: "抱歉，AI服务暂时不可用，请稍后再试"
-      });
+  private handleChat(input: unknown) {
+    const data = input as { requestId?: unknown; content?: unknown } | undefined;
+    const id = typeof data?.requestId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(data.requestId) ? data.requestId : undefined;
+    const content = typeof input === 'string' ? input : data?.content;
+    if (typeof input !== 'string' && !id) return;
+    if (typeof content !== 'string' || !content.trim() || content.length > 100000) {
+      this.post({ command: 'aiResponse', requestId: id, data: '问题内容无效或过长，请缩短后重试。' });
+      return;
     }
+    if (this.chat && !this.chat.controller.signal.aborted &&
+      (id ? this.chat.id === id : !this.chat.id && this.chat.content === content)) return this.chat.task;
+    this.chat?.controller.abort();
+    const request = { id, content, controller: new AbortController(), task: undefined as Promise<void> | undefined };
+    this.chat = request;
+    request.task = this.send_ai(content, request.controller.signal).then(result => {
+      if (this.chat === request && !request.controller.signal.aborted) {
+        this.post({ command: 'aiResponse', data: result, ...(id ? { requestId: id } : {}) });
+      }
+    }).finally(() => { if (this.chat === request) this.chat = undefined; });
+    return request.task;
   }
 
   private async handleStockAnalysis(target: any) {
     try {
       const result = await this.send_ai_stock_analysis(target);
       if (result) {
-        this.webview.postMessage({
+        this.post({
           command: 'aiResponse',
           data: result
         });
       }
     } catch (error) {
-      console.error(error);
-      this.webview.postMessage({
+      this.post({
         command: 'aiResponse',
         data: "股票分析失败，请稍后再试"
       });
@@ -88,20 +107,40 @@ export class AiService {
 
   // --- Core AI Methods ---
 
-  async send_ai(userMessage: string): Promise<string> {
+  async send_ai(userMessage: string, signal?: AbortSignal): Promise<string> {
     try {
-      const config = workspace.getConfiguration();
-      const aiConfig: any = config.get('leek-fund.aiConfig');
-      
-      const keys = parseAiKeys(aiConfig?.apiKey);
-      if (!keys.length || !aiConfig?.baseUrl || !aiConfig?.model) {
-        return "AI配置不完整,请检查配置";
-      }
+      return await this.complete(userMessage, signal);
+    } catch (error) {
+      if (this.disposed || signal?.aborted) return '';
+      if (error instanceof AiConfigError) return 'AI配置不完整,请检查配置';
+      console.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
+      return '抱歉，AI服务暂时不可用，请稍后再试';
+    }
+  }
 
+  private async complete(userMessage: string, signal?: AbortSignal): Promise<string> {
+    if (this.disposed || signal?.aborted) throw new Error('任务已取消');
+    const aiConfig: any = workspace.getConfiguration().get('leek-fund.aiConfig');
+    const keys = parseAiKeys(aiConfig?.apiKey);
+    if (!keys.length || !aiConfig?.baseUrl || !aiConfig?.model) throw new AiConfigError();
+    const controller = new AbortController();
+    this.requests.add(controller);
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, 120000);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      controller.signal.removeEventListener('abort', cleanup);
+      this.requests.delete(controller);
+    };
+    controller.signal.addEventListener('abort', cleanup, { once: true });
+    try {
       const completion = await requestWithAiKeys(keys, apiKey => new OpenAI({
         apiKey,
         baseURL: aiConfig.baseUrl,
         maxRetries: 0,
+        timeout: 120000,
       }).chat.completions.create({
         model: aiConfig.model,
         messages: [
@@ -113,18 +152,18 @@ export class AiService {
         ],
         max_tokens: 4000,
         temperature: 0.7,
-      }));
-      
-      return completion.choices[0]?.message?.content || "抱歉，我没有收到回复";
-    } catch (error) {
-      console.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
-      return "抱歉，AI服务暂时不可用，请稍后再试";
-    }
+      }, { signal: controller.signal }), controller.signal);
+      controller.signal.throwIfAborted();
+      const content = completion.choices[0]?.message?.content;
+      if (!content?.trim()) throw new Error('Empty AI response');
+      return content;
+    } finally { cleanup(); }
   }
 
   async send_ai_stock_analysis(target: any): Promise<string> {
-    console.log('aiStockAnalysis target:', target?.info);
-    if (!target?.info) {
+    if (this.disposed) return '';
+    const code = typeof target?.info?.code === 'string' ? target.info.code.toLowerCase() : '';
+    if (!/^(?:(?:sh|sz|bj)\d{6}|hk\d{5}|usr_[a-z0-9._-]{1,32})$/.test(code)) {
       window.showErrorMessage('未获取到股票信息');
       return '';
     }
@@ -133,7 +172,15 @@ export class AiService {
       window.showWarningMessage('AI 分析正在进行中，请稍候完成后再试');
       return '';
     }
+    this.aiStockAnalysisInProgress = true;
+    const request = new AbortController();
+    this.stockRequest = request;
+    const stock = { info: { code, name: typeof target.info.name === 'string' ? target.info.name : code } };
+    try { return await this.analyzeStock(stock, request.signal); }
+    finally { this.aiStockAnalysisInProgress = false; if (this.stockRequest === request) this.stockRequest = undefined; }
+  }
 
+  private async analyzeStock(target: any, signal: AbortSignal): Promise<string> {
     const cfg = workspace.getConfiguration();
     const range: string = cfg.get('leek-fund.aiStockHistoryRange', '3m');
     const rangeLabel: Record<string, string> = {
@@ -145,32 +192,29 @@ export class AiService {
     };
     const label = rangeLabel[range] || '近3个月';
 
-    window.showWarningMessage(`开始分析：${target.info.name} 股票 ${label}的前复权日线数据，股票代码：${target.info.code}`);
+    window.showWarningMessage(`开始分析：${target.info.name} 股票 ${label}的历史日线数据，股票代码：${target.info.code}`);
     const baseMessage = `请根据历史数据和今日热点快讯分析以下股票：${target.info.name}，股票代码：${target.info.code}`;
     
-    // 获取历史复权数据并拼接
+    // Reuse the research collector's validated rows and source metadata.
     let tradeDataAppendix = '';
     let newsAppendix = '';
     try {
-      const tradeCsv = await this.fetchRecentQfqData(target.info.code);
-      if (tradeCsv) {
-        let source = '搜狐财经';
-        if (target.info.code.toLowerCase().startsWith('hk')) {
-          source = '腾讯财经';
-        } else if (target.info.code.toLowerCase().startsWith('usr_')) {
-          source = '腾讯财经';
-        }
-        tradeDataAppendix = `\n\n以下为${label}的前复权日线数据（来自${source}）：\n${tradeCsv}`;
-      }
+      const history = await this.researchData.history(target.info.code, range, signal);
+      if (this.disposed || signal.aborted) return '';
+      tradeDataAppendix = history.status === 'available' && history.content ?
+        `\n\n以下为${label}的已获取历史日线（${history.title}）：\n日线记录日期：${history.asOf || '未提供'}；采集时间：${history.fetchedAt}\n${(history.notes || []).join('\n')}\n${history.content}` :
+        '\n\n历史日线未取得有效内容，不可补造价格、成交量或据此判断趋势。';
       const todayNews = await this.fetchTodayAllNewsText();
+      if (this.disposed || signal.aborted) return '';
       if (todayNews) {
-        newsAppendix = `\n\n以下为今日全部快讯（来自选股宝）：\n${todayNews}`;
+        newsAppendix = `\n\n以下为今日已获取快讯（来自选股宝，最多100条）：\n${todayNews}`;
       }
       // 拼接韭研公社相关文章（按股票代码关键词）
       try {
         const stockName = (target?.info?.name || '').toString();
         if (stockName) {
           const jygItems = await fetchJYGNewsByCode(stockName, 10, 0);
+          if (this.disposed || signal.aborted) return '';
           if (Array.isArray(jygItems) && jygItems.length) {
             const lines: string[] = [];
             for (const item of jygItems) {
@@ -189,36 +233,22 @@ export class AiService {
         console.error('拼接韭研公社新闻失败:', e);
       }
     } catch (e) {
-      console.error('获取近三个月交易数据失败:', e);
+      if (this.disposed || signal.aborted) return '';
+      tradeDataAppendix = '\n\n历史日线未取得有效内容，不可补造价格、成交量或据此判断趋势。';
+      console.error('获取研究日线失败');
     }
     const message = baseMessage + tradeDataAppendix + newsAppendix;
     
-    console.log('request ai model message', message);
-
-    this.aiStockAnalysisInProgress = true;
     try {
-      const result = await this.send_ai(message);
-      console.log('aiStockAnalysis result:', result);
-
-      // 结果判定
-      const isConfigIssue = /AI配置不完整|配置不完整/i.test(result);
-      const isServiceDown = /不可用|错误|失败|稍后再试|抱歉/i.test(result);
-
-      if (isConfigIssue) {
+      return await this.complete(message, signal);
+    } catch (err) {
+      if (this.disposed || signal.aborted) return '';
+      if (err instanceof AiConfigError) {
         window.showWarningMessage('AI 配置不完整，请在设置中完善 API Key / Base URL / 模型');
         return '';
       }
-      if (isServiceDown) {
-        window.showErrorMessage('AI 服务暂不可用，请稍后再试');
-        return '';
-      }
-      return result;
-    } catch (err) {
-      console.error('调用 AI 分析失败:', err);
       window.showErrorMessage('调用 AI 分析失败，请稍后再试');
       return '';
-    } finally {
-      this.aiStockAnalysisInProgress = false;
     }
   }
 
@@ -231,7 +261,7 @@ export class AiService {
       if (!items.length) return '';
       const lines: string[] = [];
       for (const n of items) {
-        const ts = n.created_at ? new Date(n.created_at * 1000).toLocaleString('zh-CN') : '';
+        const ts = n.created_at ? new Date(n.created_at * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '';
         const title = n.title || '';
         const summary = n.summary || '';
         lines.push(`- [${ts}] ${title} ${summary ? ' - ' + summary : ''}`);
@@ -243,106 +273,13 @@ export class AiService {
     }
   }
 
-  private async fetchRecentQfqData(stockId: string): Promise<string> {
-    try {
-      // 读取配置的历史区间长度，默认 3m
-      const cfg = workspace.getConfiguration();
-      const range: string = cfg.get('leek-fund.aiStockHistoryRange', '3m');
-      const now = new Date();
-      const startDate = this.calcStartDateByRange(now, range);
-      const start = this.formatDateYYYYMMDD(startDate).replace(/-/g, '');
-      const end = this.formatDateYYYYMMDD(now).replace(/-/g, '');
-
-      const isHK = stockId.toLowerCase().startsWith('hk');
-      const isUS = stockId.toLowerCase().startsWith('usr_');
-
-      if (isHK || isUS) {
-        // 港股或美股使用腾讯财经接口
-        let tencentCode = stockId.toLowerCase();
-        let apiType = 'hkfqkline';
-        if (isUS) {
-          apiType = 'usfqkline';
-          // 转换 usr_ 为 us
-          tencentCode = tencentCode.replace('usr_', 'us');
-          // 处理美股指数
-          if (['usdji', 'usixic', 'usinx'].includes(tencentCode)) {
-            tencentCode = 'us.' + tencentCode.substring(2).toUpperCase();
-          }
-        }
-        // 腾讯接口返回的是 JSON，需要处理一下
-        // 根据 range 计算需要的条数，大概 1个月 20-22 个交易日
-        let limit = 60;
-        switch (range) {
-          case '1y': limit = 250; break;
-          case '6m': limit = 125; break;
-          case '1m': limit = 22; break;
-          case '1w': limit = 5; break;
-          case '3m': default: limit = 66; break;
-        }
-        const url = `https://web.ifzq.gtimg.cn/appstock/app/${apiType}/get?_var=kline_dayqfq&param=${tencentCode},day,,,${limit},qfq`;
-        const response = await axios.get(url, { responseType: 'text' });
-        let dataStr = response.data;
-        if (typeof dataStr === 'string' && dataStr.includes('=')) {
-          dataStr = dataStr.split('=')[1];
-        }
-        try {
-          const json = JSON.parse(dataStr);
-          const kline = json?.data?.[tencentCode]?.qfqday || json?.data?.[tencentCode]?.day;
-          if (Array.isArray(kline)) {
-            // 转换为简易格式供 AI 分析
-            // [日期, 开盘, 收盘, 最高, 最低, 成交量]
-            return kline.map((item: any[]) => `${item[0]},${item[1]},${item[2]},${item[3]},${item[4]},${item[5]}`).join('\n');
-          }
-        } catch (e) {
-          console.error(`解析腾讯${isHK ? '港' : '美'}股数据失败:`, e);
-        }
-        return '';
-      }
-
-      const sohuCode = this.toSohuCode(stockId);
-      if (!sohuCode) return '';
-
-      const url = `http://q.stock.sohu.com/hisHq?code=${sohuCode}&start=${start}&end=${end}&stat=1&order=D&period=d&callback=historySearchHandler&rt=jsonp`;
-      const response = await axios.get(url, { responseType: 'text' });
-      return typeof response === 'string' ? response : (response.data ? String(response.data) : '');
-    } catch (e) {
-      console.error('fetchRecentQfqData error:', e);
-      return '';
-    }
-  }
-
-  private calcStartDateByRange(base: Date, range: string): Date {
-    const y = base.getFullYear();
-    const m = base.getMonth();
-    const d = base.getDate();
-    switch (range) {
-      case '1y':
-        return new Date(y - 1, m, d);
-      case '6m':
-        return new Date(y, m - 6, d);
-      case '1m':
-        return new Date(y, m - 1, d);
-      case '1w':
-        return new Date(base.getTime() - 7 * 24 * 60 * 60 * 1000);
-      case '3m':
-      default:
-        return new Date(y, m - 3, d);
-    }
-  }
-
-  private formatDateYYYYMMDD(d: Date): string {
-    const y = d.getFullYear();
-    const m = (d.getMonth() + 1).toString().padStart(2, '0');
-    const day = d.getDate().toString().padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
-
-  private toSohuCode(stockId: string): string | null {
-    if (!stockId || stockId.length < 3) return null;
-    const lower = stockId.toLowerCase();
-    if (lower.startsWith('sh') || lower.startsWith('sz')) {
-      return `cn_${lower.slice(2)}`;
-    }
-    return null;
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stockRequest?.abort();
+    this.chat?.controller.abort();
+    this.chat = undefined;
+    for (const request of this.requests) request.abort();
+    this.webview = null;
   }
 }
