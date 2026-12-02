@@ -99,6 +99,20 @@ test('retains partial reports and offers retry and Markdown export', () => {
   expect(postMessage).toHaveBeenCalledWith('retryResearch', { id: 'job1' });
 });
 
+test('shows validation scope and bounded failed model responses as text rather than report content', () => {
+  mount(); const failed = { ...summary, status: 'failed', error: '引用校验失败' };
+  emit('researchState', { jobs: [failed] });
+  const response = '<script>window.untrusted = true</script>';
+  emit('researchDetail', { ...failed, stocks: [], failures: [{ at: summary.createdAt, scope: '生成惠丰钻石的研究报告',
+    attempt: 'repair', error: '支持依据第2条引用了不可用的证据 [S3]', response, truncated: true }] });
+  fireEvent.click(screen.getByText('报告校验记录（1条）'));
+  expect(screen.getByText(/生成惠丰钻石的研究报告 · 修复返回/)).toBeInTheDocument();
+  expect(screen.getByText('支持依据第2条引用了不可用的证据 [S3]')).toBeInTheDocument();
+  const raw = screen.getByText(response); expect(raw.tagName).toBe('PRE'); expect(raw.querySelector('script')).toBeNull();
+  expect(screen.getByText(/仅保留前16000字符/)).toBeInTheDocument();
+  expect(screen.queryByText('核心判断')).not.toBeInTheDocument();
+});
+
 test('sends the exact source condition and displays linked watch results', () => {
   mount();
   emit('researchState', { jobs: [summary] });

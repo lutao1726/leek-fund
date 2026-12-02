@@ -103,6 +103,14 @@ export interface ResearchUsage {
   estimatedOutput?: number;
   evidence?: { budget: number; originalCharacters: number; packedCharacters: number; reduced: { sourceId: string; originalCharacters: number; visibleCharacters: number }[] };
 }
+export interface ResearchFailure {
+  at: string;
+  scope: string;
+  attempt: 'initial' | 'repair';
+  error: string;
+  response: string;
+  truncated: boolean;
+}
 export interface ResearchJob {
   version: 1;
   id: string;
@@ -122,15 +130,37 @@ export interface ResearchJob {
   report?: ResearchBody;
   exposure?: PortfolioExposure;
   usage: ResearchUsage[];
+  failures?: ResearchFailure[];
   error?: string;
   execution?: { configId: string; promptVersion: string; snapshotHash: string };
   resumedFrom?: string;
   validation?: 'references_checked';
 }
 
+/** A missing source may be named only as this explicit, non-factual gap declaration. */
+export const researchSourceGap = (source: ResearchSource): string =>
+  `[${source.id}] ${source.title}：本次未取得可用内容，不作为判断依据。`;
+
+export function researchReferenceGuide(sources: ResearchSource[]): string {
+  const available = sources.filter(source => source.status === 'available' && source.content?.trim());
+  const missing = sources.filter(source => !available.includes(source));
+  return `本份报告可作为依据的编号：${available.map(source => `[${source.id}]`).join('、') || '无'}。每条support至少引用其中一个编号。编号使用半角方括号，多条分别写成${available.slice(0, 2).map(source => `[${source.id}]`).join('') || '输入中的可用编号'}；组合报告只用外层编号，不能引用个股报告内部编号。\n` +
+    (missing.length ? `以下来源缺失或为空，不能用于任何事实或推断；需要说明其缺口时，只能在limitations中逐条原样使用以下说明：\n${missing.map(researchSourceGap).join('\n')}` : '本份输入未列出缺失来源，不得虚构其他编号。');
+}
+
+/** Normalize citation punctuation only; never invent, remove or replace evidence IDs. */
+function normalizeResearchCitations(text: string): string {
+  return text.replace(/\[([^\[\]\n]+)\]|【([^【】\n]+)】|［([^［］\n]+)］/g, (original, a, b, c) => {
+    const ids = String(a || b || c).trim().split(/\s*[,，、;；]\s*/);
+    return ids.every(id => /^[A-Za-z][A-Za-z0-9:_-]*$/.test(id)) ? ids.map(id => `[${id}]`).join('') : original;
+  });
+}
+
 /** Checks provenance only; this does not certify that a source supports a claim semantically. */
 export function validateResearchReferences(report: ResearchBody, sources: ResearchSource[]): void {
   const available = new Set(sources.filter(source => source.status === 'available' && source.content?.trim()).map(source => source.id));
+  const known = new Set(sources.map(source => source.id));
+  const gaps = new Set(sources.filter(source => !available.has(source.id)).map(researchSourceGap));
   const references = (text: string) => {
     const ids: string[] = [];
     const pattern = /\[([A-Za-z][A-Za-z0-9:_-]*)\]/g;
@@ -138,12 +168,25 @@ export function validateResearchReferences(report: ResearchBody, sources: Resear
     while ((match = pattern.exec(text))) ids.push(match[1]);
     return ids;
   };
-  for (const text of [report.summary, ...report.support, ...report.counter, ...report.conditions, ...report.invalidation, ...report.limitations]) {
-    for (const id of references(text)) {
-      if (!available.has(id)) throw new Error(`报告引用了不存在或不可用的证据 [${id}]，请重新生成`);
-    }
+  const issues: string[] = [];
+  const sections = [['summary', '核心判断'], ['support', '支持依据'], ['counter', '反对依据'],
+    ['conditions', '后续观察条件'], ['invalidation', '判断失效条件'], ['limitations', '数据缺口与限制']] as const;
+  for (const [section, title] of sections) {
+    const texts = section === 'summary' ? [report.summary] : report[section];
+    texts.forEach((text, index) => {
+      if (section === 'limitations' && gaps.has(text)) return;
+      const location = section === 'summary' ? title : `${title}第${index + 1}条`;
+      const ids = references(text);
+      for (const id of Array.from(new Set(ids))) {
+        if (!known.has(id)) issues.push(`${location}引用了不存在的证据 [${id}]`);
+        else if (!available.has(id)) issues.push(`${location}引用了不可用的证据 [${id}]；缺失来源仅可在limitations中使用指定的资料缺口说明`);
+      }
+      if (section === 'support' && !ids.length) issues.push(`${location}未引用可用证据编号`);
+    });
   }
-  if (report.support.some(text => !references(text).length)) throw new Error('每条支持依据必须引用可用证据编号，请重新生成');
+  if (issues.length) {
+    throw new Error(`${issues.slice(0, 8).join('；')}${issues.length > 8 ? `；另有${issues.length - 8}处引用错误` : ''}。可用编号：${Array.from(available, id => `[${id}]`).join('、') || '无'}。`);
+  }
 }
 
 export function canResumeResearch(job: ResearchJob): boolean {
@@ -151,12 +194,12 @@ export function canResumeResearch(job: ResearchJob): boolean {
     job.request.stocks.every(stock => job.stocks.some(result => result.code === stock.code && !!result.evidence)) &&
     (job.stocks.some(stock => !stock.report) || (job.kind === 'portfolio' && !job.report));
 }
-export type ResearchSummary = Omit<ResearchJob, 'request' | 'stocks' | 'report' | 'exposure'> & { resumable?: boolean; context?: ResearchContext };
+export type ResearchSummary = Omit<ResearchJob, 'request' | 'stocks' | 'report' | 'exposure' | 'failures'> & { resumable?: boolean; context?: ResearchContext };
 export interface ResearchState { jobs: ResearchSummary[]; storageError?: string }
 export const researchActive = (status: ResearchStatus) => status === 'queued' || status === 'running';
 
 export function summarizeJob(job: ResearchJob): ResearchSummary {
-  const { request, stocks, report, exposure, ...summary } = job;
+  const { request, stocks, report, exposure, failures, ...summary } = job;
   return { ...summary, context: request.context && { ...request.context }, resumable: canResumeResearch(job) };
 }
 
@@ -168,13 +211,13 @@ export function parseResearchBody(text: string): ResearchBody {
   if (!body || typeof body.summary !== 'string' || !body.summary.trim() || body.summary.length > 4000) {
     throw new Error('模型报告缺少有效的核心判断');
   }
-  const result: ResearchBody = { summary: body.summary.trim(), support: [], counter: [], conditions: [], invalidation: [], limitations: [] };
+  const result: ResearchBody = { summary: normalizeResearchCitations(body.summary.trim()), support: [], counter: [], conditions: [], invalidation: [], limitations: [] };
   for (const key of ['support', 'counter', 'conditions', 'invalidation', 'limitations'] as const) {
     if (!Array.isArray(body[key]) || !body[key].length || body[key].length > 20 ||
       body[key].some((item: unknown) => typeof item !== 'string' || !item.trim() || item.length > 2000)) {
       throw new Error(`模型报告栏目 ${key} 格式不完整，请重试`);
     }
-    result[key] = body[key].map((item: string) => item.trim());
+    result[key] = body[key].map((item: string) => normalizeResearchCitations(item.trim()));
   }
   return result;
 }

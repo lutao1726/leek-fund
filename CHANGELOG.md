@@ -2,8 +2,11 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
-### Unreleased
+### 4.4.4 (2026-12-02)
 
+* 优化研究报告引用校验：兼容中文括号及分组编号，定位具体错误栏目和条目，区分事实引用与缺失资料说明。
+* 研究报告格式或引用错误自动修复一次，保留有界的失败原文供排查，并完整记录修复调用用量。
+* 兼容上一版未完成研究的续跑，保留原始证据、研究设置及已完成报告。
 * 统一研究与旧分析入口的日线取数及校验，排除错误页、异常价格、冲突日期和未来记录，缺失成交量保留空值。
 * 日线查询按北京时间取日期边界；按响应标识区分前复权、普通日线与未核验口径，并在分析中保留来源、日期及数据缺口。
 * AI 聊天增加请求标识、停止生成、关闭取消和总超时，避免重复调用与迟到回复串入；独立快讯窗口复用韭菜中心 AI 服务。

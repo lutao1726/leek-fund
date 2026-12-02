@@ -18,7 +18,7 @@ function load(file, mocks = {}) {
   }).outputText, filename);
   return mod.exports;
 }
-const { parseResearchBody, calculateExposure, researchMarkdown, validateResearchReferences, canResumeResearch } = require('../src/shared/research.ts');
+const { parseResearchBody, calculateExposure, researchMarkdown, validateResearchReferences, canResumeResearch, researchReferenceGuide, researchSourceGap } = require('../src/shared/research.ts');
 const { parseDailyHistory } = load('src/service/researchData.ts', { '../globalState': { default: {} } });
 const { watchDeadline, watchState, researchWatchMarkdown, watchSource, summarizeWatches } = require('../src/shared/researchWatch.ts');
 const { packResearchSources } = require('../src/service/researchEvidence.ts');
@@ -244,6 +244,109 @@ test('invalid model citations fail without marking the report checked', async ()
   h.setGenerate(async () => ({ choices: [{ message: { content: JSON.stringify({ ...body, support: ['[S99] 幻觉'] }) } }], usage: { prompt_tokens: 4 } }));
   const job = h.service.startStock('sh600519'); await until(() => job.status === 'failed');
   assert.equal(job.report, undefined); assert.equal(job.validation, undefined); assert.match(job.error, /S99/); assert.equal(job.usage[0].input, 4);
+  assert.equal(h.calls, 2); assert.equal(job.usage.length, 2); assert.equal(job.failures.length, 2);
+  assert.match(job.error, /支持依据第1条.*自动修复一次后仍未通过/);
+});
+
+test('citation punctuation is normalized without inventing or dropping IDs', () => {
+  const parsed = parseResearchBody(JSON.stringify({ ...body, support: ['【S1】 行情与［S2］日线 [S1, S2] [S1、S99]'] }));
+  assert.deepEqual(parsed.support, ['[S1] 行情与[S2]日线 [S1][S2] [S1][S99]']);
+  assert.throws(() => validateResearchReferences(parsed, [{ id: 'S1', status: 'available', content: 'quote' }, { id: 'S2', status: 'available', content: 'history' }]), /S99/);
+});
+
+test('only exact gap declarations may name unavailable sources in limitations', () => {
+  const missing = { id: 'S3', title: '选股宝快讯', status: 'missing', content: '' };
+  const empty = { id: 'S4', title: '企业资料', status: 'available', content: ' ' };
+  const sources = [{ id: 'S1', title: '行情', status: 'available', content: '120' }, missing, empty];
+  const gaps = [researchSourceGap(missing), researchSourceGap(empty)];
+  validateResearchReferences({ ...body, limitations: gaps }, sources);
+  for (const section of ['summary', 'support', 'counter', 'conditions', 'invalidation']) {
+    assert.throws(() => validateResearchReferences({ ...body, [section]: section === 'summary' ? gaps[0] : [gaps[0]] }, sources), /S3/);
+  }
+  for (const limitation of ['[S3] 表明经营稳定', '[S3] 缺失，但利润增长已获确认', gaps[0] + '因此没有经营风险。', '[S99] 缺失']) {
+    assert.throws(() => validateResearchReferences({ ...body, limitations: [limitation] }, sources));
+  }
+  const guide = researchReferenceGuide(sources);
+  assert(guide.startsWith('本份报告可作为依据的编号：[S1]。')); assert(guide.includes(gaps[0])); assert(guide.includes(gaps[1]));
+});
+
+test('reference errors identify all affected sections and the available IDs', () => {
+  assert.throws(() => validateResearchReferences({ ...body, support: ['[S1] 正常', '缺少引用'], counter: ['[S99] 错误来源'] }, [
+    { id: 'S1', status: 'available', content: 'quote' },
+  ]), error => /支持依据第2条未引用/.test(error.message) && /反对依据第1条.*S99/.test(error.message) && /可用编号：\[S1\]/.test(error.message));
+});
+
+test('one targeted repair preserves frozen evidence and counts both returned calls', async () => {
+  const h = harness(); await h.init();
+  const missing = { id: 'S3', title: '快讯', status: 'missing', content: '', fetchedAt: '2026-11-06T07:00:00Z' };
+  h.setCollect(async (...args) => ({ ...freshEvidence(...args), sources: [...freshEvidence(...args).sources, missing] }));
+  const invalid = { ...body, support: ['行情支持观察'], limitations: ['[S3] 快讯缺失'] };
+  const repaired = { ...body, limitations: [researchSourceGap(missing)] };
+  const requests = []; let snapshot;
+  h.setGenerate(async request => {
+    requests.push(request); snapshot ??= JSON.stringify(h.service.history()[0].stocks[0].evidence);
+    return { choices: [{ message: { content: JSON.stringify(requests.length === 1 ? invalid : repaired) }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } };
+  });
+  const job = h.service.startStock('sh600519'); await until(() => job.status === 'partial' && !h.service.controllers.size); await h.service.flush();
+  assert.deepEqual(job.report, repaired); assert.equal(job.validation, 'references_checked'); assert.equal(h.calls, 2);
+  assert.equal(job.usage.reduce((sum, usage) => sum + usage.input + usage.output, 0), 30);
+  assert.match(job.usage[1].scope, /修复格式与引用/); assert.equal(JSON.stringify(job.stocks[0].evidence), snapshot);
+  assert(requests[1].messages[1].content.includes('支持依据第1条')); assert(requests[1].messages[1].content.includes('previousResponse'));
+  assert(requests.every(request => request.messages[1].content.length <= 32000));
+  assert.equal(job.failures[0].response, JSON.stringify(invalid)); assert.equal(job.failures[0].attempt, 'initial');
+  assert.equal(h.service.state().jobs[0].failures, undefined);
+  const stored = JSON.parse(h.files.get('/storage/research-v1.json')); assert.deepEqual(stored.jobs[0].failures, job.failures);
+  const restored = harness(stored); await restored.init(); assert.deepEqual(restored.service.find(job.id).failures, job.failures);
+  assert(!JSON.stringify(stored).includes('test-secret'));
+});
+
+test('malformed JSON can be repaired once and a source-gap declaration needs no repair', async () => {
+  const h = harness(); await h.init();
+  h.setGenerate(async () => ({ choices: [{ message: { content: h.calls === 1 ? '{"summary":' : JSON.stringify(body) } }] }));
+  const job = h.service.startStock('sh600519'); await until(() => job.status === 'completed');
+  assert.equal(h.calls, 2); assert.match(job.failures[0].error, /JSON/);
+  const next = harness(); await next.init(); const missing = { id: 'S3', title: '快讯', status: 'missing', content: '' };
+  next.setCollect(async (...args) => ({ ...freshEvidence(...args), sources: [...freshEvidence(...args).sources, missing] }));
+  next.setGenerate(async () => ({ choices: [{ message: { content: JSON.stringify({ ...body, limitations: [researchSourceGap(missing)] }) } }] }));
+  const gapJob = next.service.startStock('sh600519'); await until(() => gapJob.status === 'partial');
+  assert.equal(next.calls, 1); assert.equal(gapJob.failures, undefined); assert(gapJob.report);
+});
+
+test('failed responses are bounded and a repair failure never causes a third call', async () => {
+  const h = harness(); await h.init();
+  h.setHoldings([position(), position({ code: 'sz000001' }), position({ code: 'bj920725' })]);
+  h.setGenerate(async () => ({ choices: [{ message: { content: '无效'.repeat(11000) }, finish_reason: 'stop' }] }));
+  const job = h.service.startPortfolio(); await until(() => job.status === 'failed' && !h.service.controllers.size);
+  assert.equal(h.calls, 6); assert.equal(job.failures.length, 4); assert.equal(job.usage.length, 6);
+  assert(job.failures.every(failure => failure.response.length === 16000 && failure.truncated));
+  assert.equal(job.failures.at(-1).attempt, 'repair'); assert.equal(job.report, undefined);
+});
+
+test('HTTP failures and length truncation do not start format repair', async () => {
+  const h = harness(); await h.init(); h.setGenerate(async () => { throw Object.assign(new Error('offline'), { status: 503 }); });
+  const failed = h.service.startStock('sh600519'); await until(() => failed.status === 'failed' && !h.service.controllers.size);
+  assert.equal(h.calls, 1); assert.equal(failed.failures, undefined);
+  h.setGenerate(async () => ({ choices: [{ message: { content: '{"summary":"截断' }, finish_reason: 'length' }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+  const truncated = h.service.retry(failed.id); await until(() => truncated.status === 'failed');
+  assert.equal(h.calls, 2); assert.equal(truncated.usage.length, 1); assert.equal(truncated.failures.length, 1);
+  assert.match(truncated.error, /长度限制/);
+});
+
+test('cancellation between validation and repair prevents the extra request', async () => {
+  const h = harness(); await h.init();
+  h.setGenerate(async () => ({ choices: [{ message: { content: JSON.stringify({ ...body, support: ['无引用'] }) } }] }));
+  const off = h.service.subscribe(job => { if (job?.status === 'running' && job.failures?.length) h.service.cancel(job.id); });
+  const job = h.service.startStock('sh600519'); await until(() => job.status === 'cancelled' && !h.service.controllers.size); off();
+  assert.equal(h.calls, 1); assert.equal(job.report, undefined); assert.match(job.stage, /已取消/);
+});
+
+test('an indivisible evidence budget stops repair before another model call', async () => {
+  const h = harness(); await h.init();
+  h.setCollect(async (...args) => ({ ...freshEvidence(...args), sources: [{ id: 'S1', title: '完整资料', status: 'available', content: '证'.repeat(30000) }] }));
+  h.setGenerate(async request => { assert(request.messages[1].content.length <= 32000); return { choices: [{ message: { content: 'invalid'.repeat(2000) } }] }; });
+  const job = h.service.startStock('sh600519'); await until(() => job.status === 'failed');
+  assert.equal(h.calls, 1); assert.equal(job.usage.length, 1); assert.equal(job.failures.length, 1);
+  assert.match(job.error, /自动修复未执行.*必要内容/); assert.equal(job.stocks[0].evidence.sources[0].content.length, 30000);
 });
 
 test('queued tasks freeze their model connection and never persist credentials', async () => {
@@ -319,6 +422,26 @@ test('resume rejects changed config, changed evidence and incomplete collection'
   h.setCollect(async () => { throw new Error('collection failed'); });
   const second = h.service.retry(first.id); await until(() => second.status === 'failed' && !h.service.controllers.size);
   assert.equal(canResumeResearch(second), false); assert.throws(() => h.service.resume(second.id), /完整证据/);
+});
+
+test('v11 continuation upgrades citation rules without fetching or changing frozen settings', async () => {
+  const h = harness(); await h.init(); h.setGenerate(async () => { throw new Error('offline'); });
+  const first = h.service.startStock('sh600519'); await until(() => first.status === 'failed' && !h.service.controllers.size); await h.service.flush();
+  const saved = JSON.parse(h.files.get('/storage/research-v1.json'));
+  const legacy = saved.jobs[0];
+  const oldConfigId = version => require('crypto').createHash('sha256').update(JSON.stringify(['https://model.invalid/v1', 'test-model', '3m', 'standard', version])).digest('hex');
+  legacy.execution.promptVersion = 'research-input-v11'; legacy.execution.configId = oldConfigId(legacy.execution.promptVersion);
+  const restored = harness(saved); await restored.init();
+  restored.setCollect(async () => { throw new Error('must not refetch'); }); restored.setNews(async () => { throw new Error('must not refetch'); });
+  const parent = restored.service.find(first.id); const before = JSON.stringify(parent);
+  restored.config.aiConfig.model = 'changed'; assert.throws(() => restored.service.resume(first.id), /设置已变化/);
+  restored.config.aiConfig.model = 'test-model';
+  const resumed = restored.service.resume(first.id); await until(() => resumed.status === 'completed');
+  assert.equal(restored.calls, 1); assert.equal(resumed.execution.promptVersion, 'research-input-v12');
+  assert.deepEqual(resumed.request, parent.request); assert.deepEqual(resumed.stocks[0].evidence, parent.stocks[0].evidence);
+  assert.equal(JSON.stringify(parent), before);
+  parent.execution.promptVersion = 'research-input-v10'; parent.execution.configId = oldConfigId(parent.execution.promptVersion);
+  assert.throws(() => restored.service.resume(first.id), /设置已变化/);
 });
 
 const watchNow = Date.parse('2026-11-11T10:00:00+08:00');

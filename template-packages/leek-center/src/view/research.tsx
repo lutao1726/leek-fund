@@ -40,6 +40,15 @@ function Detail({ job }: { job: ResearchJob }) {
     {job.kind === 'stock' && <Typography.Paragraph type="secondary">本次研究设置：{contextLabel(job.request?.context)}。目的与周期影响研究侧重，不改变实际数据覆盖范围。</Typography.Paragraph>}
     {job.request?.plan && <Alert type="info" showIcon message={`研究方案「${job.request.plan.name}」第${job.request.plan.revision}版 · 模拟持仓快照，不是实际账本`} style={{ marginBottom: 16 }} />}
     {job.error && <Alert showIcon type="warning" message={job.error} style={{ marginBottom: 16 }} />}
+    {!!job.failures?.length && <Collapse style={{ marginBottom: 16 }}><Collapse.Panel header={`报告校验记录（${job.failures.length}条）`} key="validation">
+      <Typography.Paragraph type="secondary">格式或引用错误最多自动修复一次，修复调用计入本次用量。这里保留最近4次未通过校验的模型返回，供排查原因，不作为有效研究结论。</Typography.Paragraph>
+      {job.failures.map((failure, index) => <Card size="small" key={index} style={{ marginTop: 10 }} title={`${failure.scope} · ${failure.attempt === 'repair' ? '修复返回' : '首次返回'}`}>
+        <Typography.Paragraph type="secondary">{timestamp(failure.at)}</Typography.Paragraph>
+        <Alert type="warning" showIcon message={failure.error} />
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 300, overflow: 'auto', marginTop: 10 }}>{failure.response || '模型返回为空'}</pre>
+        {failure.truncated && <Typography.Text type="secondary">返回内容过长，仅保留前16000字符。</Typography.Text>}
+      </Card>)}
+    </Collapse.Panel></Collapse>}
     {job.usage.some(usage => usage.evidence) && <Collapse style={{ marginBottom: 16 }}><Collapse.Panel header="模型实际输入范围" key="input">
       <Typography.Paragraph type="secondary">按完整记录或字段选择资料，原始证据保留。字符预算不等于模型 Token 容量；省略不代表没有其他证据。组合报告的反证、观察条件和失效条件不按字符截断，超出预算会停止汇总。</Typography.Paragraph>
       {job.usage.filter(usage => usage.evidence).map((usage, index) => <div key={index} style={{ marginBottom: 12 }}>
