@@ -219,6 +219,12 @@ export class LeekTreeItem extends TreeItem {
         }\n 成交量：${volume}   成交额：${amount}`;
       }
     } else if (isBinanceItem) {
+      if (info.unavailableQuote) {
+        this.label = code + '  ' + info.unavailableQuote;
+        this.iconPath = undefined;
+        this.tooltip = info.unavailableQuote + '，不计入当前持仓估值';
+        return;
+      }
       this.tooltip = `【今日行情】${name}\n 涨跌：${updown}   百分比：${_percent}%\n 最高：${high}   最低：${low}\n 今开：${open}   昨收：${yestclose}\n 成交量：${volume}   成交额：${amount}`;
     } else if (isForex) {
       this.tooltip = `现汇买入价：${spotBuyPrice}\n现钞买入价：${cashBuyPrice}\n现汇卖出价：${spotSellPrice}\n现钞卖出价：${cashSellPrice}\n中行折算价：${conversionPrice}\n发布日期：${publishDateTime}`;

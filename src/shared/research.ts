@@ -252,7 +252,7 @@ export function researchMarkdown(job: ResearchJob): string {
   const body = (report: ResearchBody) => [report.summary, ...([
     ['支持依据', report.support], ['反对依据', report.counter], ['后续观察条件', report.conditions],
     ['判断失效条件', report.invalidation], ['数据缺口与限制', report.limitations],
-  ] as [string, string[]][]).map(([title, items]) => `### ${title}\n${items.map(item => `- ${item}`).join('\n')}`)].join('\n\n');
+  ] as const).map(([title, items]) => `### ${title}\n${items.map(item => `- ${item}`).join('\n')}`)].join('\n\n');
   return [`# ${job.title}`, `任务创建时间：${job.createdAt} · 模型：${job.model} · 状态：${job.status}`,
     job.kind === 'stock' ? `研究设置：${researchContextText(job.request?.context)}` : '逐股研究按已有持仓、波段侧重分析，参考成本来自本次冻结持仓。',
     job.level === 'quantitative' ? '量化速览由程序计算，未调用 AI。' : job.validation === 'references_checked' ? '引用编号与来源可用性已核对；不代表结论已被事实验证。' : '历史报告尚未进行引用校验。',

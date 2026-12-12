@@ -19,7 +19,7 @@ export class NewsProvider implements TreeDataProvider<NewsTreeItem> {
 
   getChildren(): NewsTreeItem[] | Thenable<NewsTreeItem[]> {
     const userIds = LeekFundConfig.getConfig('leek-fund.newsUserIds') || [];
-    return this.service.getNewsUserList(userIds);
+    return this.service.getNewsUserList(userIds, true);
   }
 
   getParent(): NewsTreeItem | null {

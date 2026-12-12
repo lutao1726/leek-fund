@@ -154,6 +154,11 @@ export class StatusBar {
       arguments: [item.info.code],
     };
 
+    if (item.info.unavailableQuote) {
+      stockBarItem.text = code + (item.info.lastKnown ? ' 过期 ' + item.info.lastKnown.price : ' 暂无报价');
+      stockBarItem.tooltip = item.info.unavailableQuote;
+      stockBarItem.color = undefined;
+    }
     stockBarItem.show();
     return stockBarItem;
   }

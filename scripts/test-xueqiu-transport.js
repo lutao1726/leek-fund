@@ -36,6 +36,7 @@ const server = http.createServer((req, res) => {
     const transport = { default: { get: (_url, config) => axios.get(localUrl, { ...config, proxy: false }) } };
     const helper = load('src/shared/xueqiu-helper.ts', { axios: transport });
     const { NewsService } = load('src/explorer/newsService.ts', {
+      '../shared/requestLimit': load('src/shared/requestLimit.ts', {}),
       axios: transport,
       vscode: { TreeItem: class {} },
       '../shared/leekConfig': { LeekFundConfig: { getConfig: () => '' } },

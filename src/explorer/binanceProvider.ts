@@ -29,7 +29,7 @@ export class BinanceProvider implements TreeDataProvider<any> {
 
   getChildren(): Promise<LeekTreeItem[]> {
     const paris = LeekFundConfig.getConfig('leek-fund.binance') || [];
-    return this.items ||= this.service.getData([...paris], this.order).then(items => items.filter(item => paris.includes(item.info.code)));
+    return this.items ||= this.service.refreshData([...paris], this.order).then(items => items.filter(item => paris.includes(item.info.code)));
   }
 
   getParent?() {
@@ -41,7 +41,13 @@ export class BinanceProvider implements TreeDataProvider<any> {
   refresh(): any {
     // this.service.getParis();
     this.items = undefined;
-    void this.getChildren().then(() => this._onDidChangeTreeData.fire(undefined));
+    const current = this.getChildren();
+    void current.then(() => {
+      if (this.items === current) this._onDidChangeTreeData.fire(undefined);
+    }).catch(() => {
+      if (this.items === current) this.items = undefined;
+      console.warn('Binance refresh failed');
+    });
   }
 
   /** Modify order */

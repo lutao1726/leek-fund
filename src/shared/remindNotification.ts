@@ -4,6 +4,8 @@ import { setStocksRemindCfgCb } from '../webview/leekCenterView';
 import { LeekTreeItem } from './leekTreeItem';
 import { FundInfo } from './typed';
 import { multi1000 } from './utils';
+import { muted, noticeLog } from './quietHours';
+import { LeekFundConfig } from './leekConfig';
 import { webhook } from '../service/webhook';
 
 export function executeStocksRemind(
@@ -91,16 +93,20 @@ export function executeStocksRemind(
 const _remindedCache: Record<string, boolean> = {};
 function showRemindNotice(info: FundInfo, msg: string) {
   const { code } = info;
+
   if (_remindedCache[code]) {
     return;
   }
   // 避免波动反复频繁提醒，3分钟内不再提醒
   _remindedCache[code] = true;
-  void webhook.notify(code, msg);
+
   setTimeout(() => {
     _remindedCache[code] = false;
   }, 3000 * 60);
-  //TODO 暂时关闭提醒?
+  const silent = muted(LeekFundConfig.getConfig('leek-fund.quietHours'), 'price', code);
+  noticeLog.record?.(code, msg, 'price', silent);
+  if (silent) return;
+  void webhook.notify(code, msg);
   window.showWarningMessage(msg, '删除该股提醒', '关闭所有提醒').then((res) => {
     switch (res) {
       case '关闭所有提醒':

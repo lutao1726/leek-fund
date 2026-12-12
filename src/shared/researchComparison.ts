@@ -52,15 +52,15 @@ export interface StockResearchComparison {
 }
 export type ResearchComparison = StockResearchComparison;
 
-const sections: [keyof ResearchBody, string][] = [
+const sections = [
   ['summary', '核心判断'], ['support', '支持依据'], ['counter', '反对依据'],
   ['conditions', '后续观察条件'], ['invalidation', '判断失效条件'], ['limitations', '数据缺口与限制'],
-];
-const metrics: [ResearchMetricComparison['key'], string, ResearchMetricComparison['unit']][] = [
+] as const;
+const metrics = [
   ['close', '最近收盘', 'price'], ['change5', '5记录间隔涨跌', 'percentage_points'],
   ['change20', '20记录间隔涨跌', 'percentage_points'], ['average5', '5记录收盘均值', 'price'],
   ['average20', '20记录收盘均值', 'price'], ['average60', '60记录收盘均值', 'price'],
-];
+] as const;
 const normalize = (text: string) => text.trim().replace(/\s+/g, ' ');
 const codeIdentity = (code: unknown) => typeof code === 'string' ? code.toLowerCase() : '';
 

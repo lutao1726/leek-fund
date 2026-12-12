@@ -459,3 +459,20 @@ test('chart boss mode persists toggles, accepts host updates and installs only o
 });
 
 (async () => { let failed = 0; for (const [name, run] of tests) { try { await run(); console.log('PASS ' + name); } catch (error) { failed++; console.error('FAIL ' + name + '\n' + error.stack); } } console.log(`${tests.length - failed}/${tests.length} tests passed`); process.exitCode = failed ? 1 : 0; })();
+
+test('manual test sends only to the selected robot with alerts disabled and masks errors', async () => {
+  const f = sender();
+  await f.service.save(wecom);
+  await f.service.save(feishu);
+  await f.service.test('feishu');
+  assert.equal(f.calls.length, 1);
+  assert.match(f.calls[0][1].content.text, /测试消息/);
+  assert.ok(f.calls[0][1].sign);
+  assert.equal(f.config.enabled, false);
+  f.reply(async () => ({ data: { code: 19021 } }));
+  await assert.rejects(f.service.test('feishu'), /测试发送失败/);
+  f.reply(async () => { throw new Error('private-token'); });
+  await assert.rejects(f.service.test('wecom'), e => !e.message.includes('private-token'));
+  await assert.rejects(f.service.test('dingtalk'));
+  assert.equal(f.calls.length, 3);
+});

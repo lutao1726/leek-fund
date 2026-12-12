@@ -67,6 +67,11 @@ const limitHistoryKey = 'limitUpHistory.v1';
 const sectorHistoryKey = 'sectorHistory.v1';
 
 export class MarketDataService {
+  private metrics = { hits: 0, joined: 0, requests: 0, failed: 0, elapsed: 0, lastSuccess: '' };
+  diagnostics() {
+    const m = this.metrics;
+    return { ...m, average: m.requests ? Math.round(m.elapsed / m.requests) : 0, active: this.pending.size, cached: this.cache.size };
+  }
   private cache = new Map<string, { snapshot: MarketResult<any>; expires: number }>();
   private pending = new Map<string, Pending>();
   private disposed = false;
@@ -124,22 +129,33 @@ export class MarketDataService {
     if (this.disposed || signal.aborted) return Promise.reject(aborted());
     const cached = this.cache.get(key);
     if (!force && cached && cached.expires > this.clock()) {
+      this.metrics.hits++;
       this.cache.delete(key); this.cache.set(key, cached);
       return Promise.resolve(cached.snapshot);
     }
     let pending = this.pending.get(key);
+    if (pending) this.metrics.joined++;
     if (!pending) {
       const controller = new AbortController();
       const entry: Pending = { controller, clients: new Set(), promise: undefined as any };
+      const started = this.clock();
       entry.promise = Promise.resolve().then(() => load(controller.signal)).then(value => {
         if (controller.signal.aborted || this.disposed) throw aborted();
         const snapshot: MarketResult<T> = { ...value, fetchedAt: new Date(this.clock()).toISOString(), stale: !!value.stale };
+        if (!snapshot.stale) this.metrics.lastSuccess = snapshot.fetchedAt;
         return this.cacheSnapshot(key, snapshot, ttl);
       }).catch(error => {
         if (controller.signal.aborted || this.disposed) throw aborted();
+        this.metrics.failed++;
         if (cached) return this.cacheSnapshot(key, { ...cached.snapshot, stale: true, error: (error as Error).message }, ttl);
         throw error;
-      }).finally(() => { if (this.pending.get(key) === entry) this.pending.delete(key); });
+      }).finally(() => {
+        if (!controller.signal.aborted) {
+          this.metrics.requests++;
+          this.metrics.elapsed += Math.max(0, this.clock() - started);
+        }
+        if (this.pending.get(key) === entry) this.pending.delete(key);
+      });
       // Clients below own rejection handlers, including cancellations during startup.
       entry.promise.catch(() => {});
       this.pending.set(key, entry); pending = entry;
@@ -366,11 +382,11 @@ export class MarketDataService {
       return { data: parseChanges(raw, page) };
     }, signal, force);
   }
-  limitUpDates(signal: AbortSignal, force = false) {
-    return this.read<string[]>('limitUpDates', 60000, async token => {
+  limitUpDates(signal: AbortSignal, force = false, count: 12 | 400 = 12) {
+    return this.read<string[]>('limitUpDates:' + count, 60000, async token => {
       // Use index sessions so holidays and zero-limit-up days do not skew the denominator.
       const raw = await this.transport(this.url('/appstock/app/fqkline/get', {
-        param: 'sh000001,day,,,12,qfq',
+        param: 'sh000001,day,,,' + count + ',qfq',
       }, 'web.ifzq.gtimg.cn'), token);
       const rows = raw?.data?.sh000001?.day ?? raw?.data?.sh000001?.qfqday;
       const today = this.shanghaiDate();
@@ -381,7 +397,7 @@ export class MarketDataService {
         if (row[0] <= today) dates.add(row[0]);
       }
       if (!dates.size) throw new Error('暂无可用交易日');
-      return { data: Array.from(dates).sort().reverse().slice(0, 12) };
+      return { data: Array.from(dates).sort().reverse().slice(0, count) };
     }, signal, force);
   }
   limitUpPool(tradeDate: string, signal: AbortSignal, force = false) {
@@ -524,6 +540,22 @@ export class MarketDataService {
     if (signal.aborted) throw aborted();
     return { rows: this.limitHistory(), missed: missed.sort().reverse() };
   }
+  async alternateStocks(codes: string[], signal: AbortSignal) {
+    if (!codes.length || codes.length > 100) throw new Error('备用行情批次无效');
+    const secids = codes.map(code => (assertStock(code).startsWith('sh') ? '1.' : '0.') + code.slice(2)).join(',');
+    const response = await this.transport(this.url('/api/qt/ulist.np/get', {
+      secids, fltt: 2, fields: 'f2,f3,f6,f12,f13,f14,f18,f124',
+    }), signal);
+    return vendorRows(response).rows.flatMap(raw => {
+      const value = parseStock(raw);
+      const previous = marketNumber(raw.f18);
+      if (!value || !codes.includes(value.code) || !value.price || value.price <= 0 || !previous || previous <= 0 ||
+          value.percent === undefined || !value.quoteTime || Date.parse(value.quoteTime) > this.clock() + 30000) return [];
+      return [{ code: value.code, name: value.name, price: String(value.price), yestclose: previous, percent: String(value.percent),
+        amount: value.turnover, time: new Date(Date.parse(value.quoteTime) + 28800000).toISOString().slice(0, 19).replace('T', ' '),
+        contextValue: 'aStock', type: 'stock', isStock: true }];
+    });
+  }
   async conditionQuotes(codes: string[], signal: AbortSignal) {
     if (!codes.length || codes.length > 20) throw new Error('观察标的数量无效');
     const secids = codes.map(code => (assertStock(code).startsWith('sh') ? '1.' : '0.') + code.slice(2)).join(',');
@@ -541,19 +573,29 @@ export class MarketDataService {
     }
     return values;
   }
-  conditionClose(code: string, tradeDate: string, signal: AbortSignal) {
+  conditionCloses(code: string, signal: AbortSignal) {
     assertStock(code);
-    if (!isTradeDate(tradeDate) || this.clock() < closeCutoff(tradeDate)) throw new Error('收盘价尚不可用');
-    return this.read<number>('conditionClose:' + code + ':' + tradeDate, 5 * 60000, async token => {
-      // Explicitly request unadjusted prices to compare with the user's nominal price threshold.
+    // One unadjusted series per symbol covers the maximum one-year watch period.
+    const today = this.shanghaiDate();
+    const session = this.clock() >= closeCutoff(today) ? 'closed' : 'open';
+    return this.read<Record<string, number>>('conditionCloses:' + code + today + session, 300000, async token => {
       const raw = await this.transport(this.url('/appstock/app/fqkline/get', {
-        param: code + ',day,,,12,',
+        param: code + ',day,,,400,',
       }, 'web.ifzq.gtimg.cn'), token);
       const rows = raw?.data?.[code]?.day;
-      const row = raw?.code === 0 && Array.isArray(rows) && rows.find(item => Array.isArray(item) && item[0] === tradeDate);
-      const price = row && marketNumber(row[2]);
-      if (typeof price !== 'number' || price <= 0) throw new Error('该标的缺少对应交易日的未复权收盘价');
-      return { data: price, asOf: tradeDate };
+      if (raw?.code !== 0 || !Array.isArray(rows)) throw new Error('缺少未复权日线');
+      const prices: Record<string, number> = {};
+      const conflicts = new Set<string>();
+      for (const row of rows) {
+        if (!Array.isArray(row) || !isTradeDate(row[0]) || this.clock() < closeCutoff(row[0])) continue;
+        const price = marketNumber(row[2]);
+        if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) continue;
+        if (prices[row[0]] !== undefined && prices[row[0]] !== price) conflicts.add(row[0]);
+        prices[row[0]] = price;
+      }
+      for (const date of conflicts) delete prices[date];
+      if (!Object.keys(prices).length) throw new Error('无有效未复权收盘价');
+      return { data: prices };
     }, signal);
   }
   private shanghaiDate() {

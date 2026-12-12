@@ -1,4 +1,5 @@
-import Axios from 'axios';
+import { requestLimit, sharePending, resilientRead } from '../shared/requestLimit';
+import Axios, { CancelToken } from 'axios';
 import { TreeItem, Uri, window, commands } from 'vscode';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { defaultXueQiuHeaders, getXueQiuToken } from '../shared/xueqiu-helper';
@@ -14,6 +15,13 @@ export function normalizeXueQiuUserId(value: unknown): string | undefined {
 }
 
 export class NewsService {
+  private readonly profiles = new Map<string, { item: NewsTreeItem; until: number }>();
+  private readonly readProfile = resilientRead('Xueqiu profile');
+  private profileSession = {};
+  private profileCookie = '';
+  private wanted?: Set<string>;
+  private readonly pendingProfiles = sharePending<NewsTreeItem>();
+  private readonly fetchProfile = requestLimit(4);
   private cookies = '';
   private initializedAt = 0;
   private initializing: Promise<void> | undefined;
@@ -49,7 +57,7 @@ export class NewsService {
   }
 
   private validateResponse(response: any) {
-    if (response.status !== 200) throw { response: { status: response.status } };
+    if (response.status !== 200) throw Object.assign(new Error('HTTP request failed'), { response: { status: response.status } });
     if (!response.data || typeof response.data !== 'object') {
       throw new XueQiuResponseError('雪球未返回 JSON 数据，可能进入登录或验证页面，请在浏览器确认登录后更新 Cookie');
     }
@@ -60,10 +68,10 @@ export class NewsService {
     }
   }
 
-  private async timeline(id: string): Promise<any[]> {
+  private async timeline(id: string, cancelToken?: CancelToken): Promise<any[]> {
     await this.init();
     const response = await Axios.get('https://xueqiu.com/v4/statuses/user_timeline.json', {
-      params: { page: 1, user_id: id }, headers: this.headers, timeout: 15000,
+      cancelToken, params: { page: 1, user_id: id }, headers: this.headers, timeout: 15000,
     });
     this.validateResponse(response);
     if (!Array.isArray(response.data.statuses) || response.data.statuses.length > 200) {
@@ -72,35 +80,59 @@ export class NewsService {
     return response.data.statuses;
   }
 
-  async getNewsUserList(userIds: string[]): Promise<NewsTreeItem[]> {
+  async getNewsUserList(userIds: string[], fromTree = false): Promise<NewsTreeItem[]> {
     const ids = [...new Set((userIds || []).map(normalizeXueQiuUserId).filter((id): id is string => !!id))];
+    if (fromTree) this.wanted = new Set(ids);
     if (!ids.length) return [];
     await this.init();
-    return Promise.all(ids.map(async userId => {
-      const treeItem = new NewsTreeItem(`雪球用户 ${userId}`);
-      treeItem.id = userId;
-      try {
-        const response = await Axios.get('https://xueqiu.com/statuses/original/show.json', {
-          params: { user_id: userId }, headers: this.headers, timeout: 15000,
-        });
-        this.validateResponse(response);
-        const user = response.data?.user;
-        if (response.status !== 200 || !user || !user.screen_name) throw new Error('Invalid user response');
-        treeItem.label = user.screen_name;
-        treeItem.tooltip = user.description || user.screen_name;
-        const image = String(user.profile_image_url || '').split(',').pop();
-        if (image) {
-          const imageUrl = /^https?:\/\//.test(image) ? image : `${user.photo_domain || ''}${image}`;
-          if (/^(?:https?:)?\/\//.test(imageUrl)) treeItem.iconPath = Uri.parse(imageUrl.startsWith('//') ? 'https:' + imageUrl : imageUrl);
+    const headers = this.headers;
+    if (this.profileCookie !== headers.Cookie) {
+      this.profileSession = {};
+      this.profiles.clear();
+      this.profileCookie = headers.Cookie;
+    }
+    const session = this.profileSession;
+    return Promise.all(ids.map(userId => {
+      const cached = this.profiles.get(userId);
+      if (cached && cached.until > Date.now()) return cached.item;
+      const wanted = () => session === this.profileSession && (!fromTree || !!this.wanted?.has(userId));
+      return this.pendingProfiles(userId, () => this.fetchProfile(async () => {
+        const item = await this.loadProfile(userId, headers, wanted);
+        if (wanted() && item.command?.command === 'leek-fund.newItemClick') {
+          this.profiles.delete(userId);
+          if (this.profiles.size >= 200) this.profiles.delete(this.profiles.keys().next().value!);
+          this.profiles.set(userId, { item, until: Date.now() + 300000 });
         }
-        treeItem.command = { title: user.screen_name, command: 'leek-fund.newItemClick', arguments: [user.screen_name, userId] };
-      } catch (error) {
-        treeItem.description = '获取失败，点击打开主页';
-        treeItem.tooltip = this.failure(error);
-        treeItem.command = { title: '打开雪球用户主页', command: 'vscode.open', arguments: [Uri.parse(`https://xueqiu.com/u/${userId}`)] };
-      }
-      return treeItem;
+        return item;
+      }), session);
     }));
+  }
+
+  private async loadProfile(userId: string, headers: NewsService['headers'], wanted: () => boolean): Promise<NewsTreeItem> {
+    const treeItem = new NewsTreeItem(`雪球用户 ${userId}`);
+    treeItem.id = userId;
+    try {
+      const response = await this.readProfile(() => Axios.get('https://xueqiu.com/statuses/original/show.json', {
+        params: { user_id: userId }, headers, timeout: 15000,
+      }), wanted);
+      if (!response) return treeItem;
+      this.validateResponse(response);
+      const user = response.data?.user;
+      if (response.status !== 200 || !user || !user.screen_name) throw new Error('Invalid user response');
+      treeItem.label = user.screen_name;
+      treeItem.tooltip = user.description || user.screen_name;
+      const image = String(user.profile_image_url || '').split(',').pop();
+      if (image) {
+        const imageUrl = /^https?:\/\//.test(image) ? image : `${user.photo_domain || ''}${image}`;
+        if (/^(?:https?:)?\/\//.test(imageUrl)) treeItem.iconPath = Uri.parse(imageUrl.startsWith('//') ? 'https:' + imageUrl : imageUrl);
+      }
+      treeItem.command = { title: user.screen_name, command: 'leek-fund.newItemClick', arguments: [user.screen_name, userId] };
+    } catch (error) {
+      treeItem.description = '获取失败，点击打开主页';
+      treeItem.tooltip = this.failure(error);
+      treeItem.command = { title: '打开雪球用户主页', command: 'vscode.open', arguments: [Uri.parse(`https://xueqiu.com/u/${userId}`)] };
+    }
+    return treeItem;
   }
 
   async getNewsData(userId: string): Promise<any[]> {
@@ -123,11 +155,11 @@ export class NewsService {
   }
 
   /** Archive callers must distinguish an empty timeline from an upstream failure. */
-  async getNewsDataStrict(userId: string): Promise<any[]> {
+  async getNewsDataStrict(userId: string, cancelToken?: CancelToken): Promise<any[]> {
     const id = normalizeXueQiuUserId(userId);
     if (!id) throw new Error('雪球作者编号无效');
     try {
-      return await this.timeline(id);
+      return await this.timeline(id, cancelToken);
     } catch (error) { throw new Error(this.failure(error)); }
   }
 }

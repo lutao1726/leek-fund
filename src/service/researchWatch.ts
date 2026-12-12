@@ -6,6 +6,7 @@ import { LeekFundConfig } from '../shared/leekConfig';
 import { ResearchWatchCheck, ResearchWatchRule, researchWatchMarkdown, summarizeWatches, watchDeadline, watchMatches, watchSource, watchState } from '../shared/researchWatch';
 import { marketData } from './marketData';
 import { research } from './research';
+import { muted, noticeLog } from '../shared/quietHours';
 import { webhook } from './webhook';
 
 const storageKey = 'researchWatch.v1';
@@ -15,7 +16,8 @@ function checked(rule: ResearchWatchRule, check: ResearchWatchCheck): ResearchWa
   const same = previous?.outcome === check.outcome && previous?.tradeDate === check.tradeDate && previous?.note === check.note;
   if (same && previous && check.at - previous.at < 3600000 && check.quoteTime === undefined) return rule;
   const append = !same || !rule.checks?.length || check.at - rule.checks[0].at >= 3600000;
-  return { ...rule, lastCheck: check, checks: append ? [check, ...(rule.checks || [])].slice(0, 50) : rule.checks };
+  const verifiedThrough = rule.mode === 'close' && check.outcome === 'sampled' ? check.tradeDate : rule.verifiedThrough;
+  return { ...rule, verifiedThrough, lastCheck: check, checks: append ? [check, ...(rule.checks || [])].slice(0, 50) : rule.checks };
 }
 
 class ResearchWatch {
@@ -30,8 +32,8 @@ class ResearchWatch {
   initialize(context: ExtensionContext) {
     this.context = context;
     this.disposed = false;
-    this.timer = setInterval(() => { void this.evaluate().catch(() => {}); }, 60000);
-    void this.evaluate().catch(() => {});
+    this.timer = setInterval(() => { void this.evaluate().catch(() => console.warn('Research watch evaluation failed')); }, 60000);
+    void this.evaluate().catch(() => console.warn('Research watch evaluation failed'));
   }
 
   list(): ResearchWatchRule[] {
@@ -126,7 +128,7 @@ class ResearchWatch {
       const completed = rules.filter(rule => watchState(rule, Date.now()) !== 'pending');
       return [added, ...pending, ...completed.slice(0, 99 - pending.length)];
     });
-    void this.evaluate().catch(() => {});
+    void this.evaluate().catch(() => console.warn('Research watch evaluation failed'));
   }
 
   async review(id: unknown) {
@@ -163,8 +165,12 @@ class ResearchWatch {
         { at: Date.now(), outcome: 'matched', price, quoteTime: time, tradeDate }) : item);
     });
     if (!saved || this.disposed || this.request?.signal.aborted) return;
+    const silent = muted(LeekFundConfig.getConfig('leek-fund.quietHours'), 'research', rule.code);
     const label = rule.mode === 'cross' ? '盘中价格' : '收盘价';
-    const text = `研究价格规则命中：${rule.name} ${label} ${price}，阈值 ${rule.threshold}（${tradeDate}）；研究逻辑仍需复盘核验`;
+    const prefix = rule.mode === 'close' && tradeDate !== shanghaiDate(Date.now()) ? '历史补查 · ' : '';
+    const text = `${prefix}研究价格规则命中：${rule.name} ${label} ${price}，阈值 ${rule.threshold}（${tradeDate}）；研究逻辑仍需复盘核验`;
+    noticeLog.record?.(rule.code, text, 'research', silent);
+    if (silent) return;
     void webhook.notify('research:' + rule.id, text);
     void window.showWarningMessage(text, '查看原报告').then(action => {
       if (action === '查看原报告') return commands.executeCommand('leek-fund.openResearch', rule.jobId);
@@ -181,11 +187,8 @@ class ResearchWatch {
     const checks = new Map<string, ResearchWatchCheck>();
     const record = (rule: ResearchWatchRule, check: Omit<ResearchWatchCheck, 'at'>) => checks.set(rule.id, { ...check, at: now });
     try {
-      if (this.list().some(rule => !rule.match && rule.expiredAt === undefined && watchState(rule, now) === 'expired')) {
-        await this.change(rows => signal.aborted ? undefined : rows.map(rule => !rule.match && rule.expiredAt === undefined && watchState(rule, now) === 'expired'
-          ? checked({ ...rule, expiredAt: rule.expiresAt }, { at: now, outcome: 'expired', note: '观察期限已结束，未记录价格规则命中；不代表期间从未满足条件。' }) : rule));
-      }
-      const rules = this.list().filter(rule => watchState(rule, now) === 'pending');
+      const rules = this.list().filter(rule => !rule.match && rule.expiredAt === undefined &&
+        (rule.mode === 'close' || watchState(rule, now) === 'pending'));
       const ids = new Set(rules.map(rule => rule.id));
       for (const id of this.prices.keys()) if (!ids.has(id)) this.prices.delete(id);
       if (signal.aborted || !rules.length) return;
@@ -225,31 +228,51 @@ class ResearchWatch {
       const closing = rules.filter(rule => rule.mode === 'close');
       if (closing.length && !signal.aborted) {
         try {
-          const { data: dates, stale } = await marketData.limitUpDates(signal);
-          const date = !stale && dates.find(day => now >= closeCutoff(day));
-          if (!date) {
-            closing.forEach(rule => record(rule, { outcome: 'unavailable', note: '暂无可核对的已收盘交易日。' }));
-          } else {
-            const cutoff = Date.parse(date + 'T15:00:00+08:00');
-            const eligible = closing.filter(rule => rule.createdAt < cutoff &&
-              !(rule.lastCheck?.outcome === 'sampled' && rule.lastCheck.tradeDate === date) &&
-              !rule.checks?.some(check => check.outcome === 'sampled' && check.tradeDate === date));
-            const codes = Array.from(new Set(eligible.map(rule => rule.code)));
-            for (let offset = 0; offset < codes.length && !signal.aborted; offset += 3) {
-              await Promise.allSettled(codes.slice(offset, offset + 3).map(async code => {
-                const sameStock = eligible.filter(rule => rule.code === code);
-                try {
-                  const result = await marketData.conditionClose(code, date, signal);
-                  if (result.stale || !Number.isFinite(result.data) || result.data <= 0) throw new Error('unavailable');
-                  for (const rule of sameStock) {
-                    if (watchMatches(rule, result.data)) await this.finish(rule, result.data, cutoff, date);
-                    else {
-                      record(rule, { outcome: 'sampled', price: result.data, quoteTime: cutoff, tradeDate: date, note: '该交易日收盘价未命中规则。' });
+          const calendar = await marketData.limitUpDates(signal, false, 400);
+          if (calendar.stale || !calendar.data.length) throw new Error('交易日不可用');
+          const dates = calendar.data.filter(day => now >= closeCutoff(day)).sort();
+          const batches = new Map<string, Array<{ rule: ResearchWatchRule; days: string[] }>>();
+          for (const rule of closing) {
+            const days = dates.filter(day => {
+              const time = closeCutoff(day) - 300000;
+              return (!rule.verifiedThrough || day > rule.verifiedThrough) && time > rule.createdAt && time <= (rule.expiresAt ?? Infinity) &&
+                !(rule.lastCheck?.outcome === 'sampled' && rule.lastCheck.tradeDate === day) &&
+                !rule.checks?.some(check => check.outcome === 'sampled' && check.tradeDate === day);
+            });
+            if (!days.length) continue;
+            const group = batches.get(rule.code) || [];
+            group.push({ rule, days });
+            batches.set(rule.code, group);
+          }
+          const groups = Array.from(batches);
+          for (let offset = 0; offset < groups.length && !signal.aborted; offset += 3) {
+            await Promise.all(groups.slice(offset, offset + 3).map(async ([code, group]) => {
+              try {
+                const result = await marketData.conditionCloses(code, signal);
+                if (signal.aborted) return;
+                if (result.stale) throw new Error('行情已过期');
+                for (const { rule, days } of group) {
+                  let missing = 0;
+                  let last: string | undefined;
+                  for (const day of days) {
+                    const price = result.data[day];
+                    if (!Number.isFinite(price) || price <= 0) { missing++; continue; }
+                    if (watchMatches(rule, price)) {
+                      await this.finish(rule, price, closeCutoff(day) - 300000, day);
+                      last = undefined;
+                      missing = 0;
+                      break;
                     }
+                    last = day;
                   }
-                } catch { sameStock.forEach(rule => record(rule, { outcome: 'unavailable', tradeDate: date, note: '缺少有效的对应交易日收盘价，本次未完成核验。' })); }
-              }));
-            }
+                  if (missing) record(rule, { outcome: 'unavailable', note: missing + ' 个交易日缺少有效收盘价，将重试核验。' });
+                  else if (last) record(rule, { outcome: 'sampled', price: result.data[last], quoteTime: closeCutoff(last) - 300000,
+                    tradeDate: last, note: '已核验 ' + days.length + ' 个交易日的未复权收盘价，未命中规则。' });
+                }
+              } catch {
+                if (!signal.aborted) group.forEach(({ rule }) => record(rule, { outcome: 'unavailable', note: '未复权收盘价核验失败，稍后重试。' }));
+              }
+            }));
           }
         } catch {
           closing.forEach(rule => record(rule, { outcome: 'unavailable', note: '交易日数据获取失败，本次未完成核验。' }));
@@ -257,12 +280,20 @@ class ResearchWatch {
       }
     } finally {
       try {
-        if (!signal.aborted && checks.size) await this.change(rows => {
+        if (!signal.aborted && (checks.size || this.list().some(rule => !rule.match && !rule.expiredAt && watchState(rule, now) === 'expired'))) await this.change(rows => {
           if (signal.aborted) return undefined;
           let changed = false;
           const next = rows.map(rule => {
             const check = checks.get(rule.id);
-            if (!check || watchState(rule, Date.now()) !== 'pending') return rule;
+            if (rule.match || rule.expiredAt !== undefined) return rule;
+            const incomplete = check?.outcome === 'unavailable' || check?.outcome === 'paused';
+            if (watchState(rule, now) === 'expired' && (!incomplete || now - rule.expiresAt! > 7 * 86400000)) {
+              changed = true;
+              const sampled = check ? checked(rule, check) : rule;
+              return checked({ ...sampled, expiredAt: rule.expiresAt },
+                { at: now, outcome: 'expired', note: incomplete ? '观察已结束，部分交易日未能核验。' : '观察期限已结束，未记录价格规则命中；不代表期间从未满足条件。' });
+            }
+            if (!check) return rule;
             const result = checked(rule, check);
             if (result !== rule) changed = true;
             return result;

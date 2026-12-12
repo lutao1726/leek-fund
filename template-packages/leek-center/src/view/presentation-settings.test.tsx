@@ -28,6 +28,12 @@ test('loads safe settings with live previews and without saved robot credentials
   expect(screen.queryByRole('button', { name: '保存显示设置' })).not.toBeInTheDocument();
   expect(screen.getByText('企业微信：已配置')).toBeInTheDocument();
   expect(screen.getByLabelText('Webhook 地址')).toHaveValue('');
+  const button = screen.getByRole('button', { name: '测试发送' });
+  fireEvent.click(button);
+  expect(postMessage).toHaveBeenCalledWith('testWebhook', { provider: 'wecom' });
+  expect(button).toBeDisabled();
+  emit('presentationResult', { command: 'testWebhook', success: true });
+  expect(button).toBeEnabled();
 });
 
 test('saves the account separately and clears credential fields after success', async () => {

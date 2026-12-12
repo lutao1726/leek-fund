@@ -18,6 +18,8 @@ import { readPositions } from '../shared/portfolio';
 
 export default class StockService extends LeekService {
   public stockList: Array<LeekTreeItem> = [];
+  fallback?: (codes: string[]) => Promise<LeekTreeItem[]>;
+  private nextFallback = 0;
   private context: ExtensionContext;
   private token: string = '';
   private industryMap: { [key: string]: string } = {};
@@ -110,6 +112,16 @@ export default class StockService extends LeekService {
       this.getStockData(stockCodes),
       this.getHKStockData(hkCodes),
     ]);
+    if (result[0].status === 'rejected' && this.fallback && version === this.requestVersion && Date.now() >= this.nextFallback) {
+      const mainland = stockCodes.filter(code => /^(sh|sz|bj)\d{6}$/.test(code));
+      if (mainland.length) {
+        this.nextFallback = Date.now() + 30000;
+        const alternate = await this.fallback(mainland).catch((): LeekTreeItem[] => []);
+        const replaced = new Set(alternate.map(item => item.info.code));
+        if (alternate.length) result[0] = { status: 'fulfilled', value: alternate.concat(this.stockList.filter(item =>
+          stockCodes.includes(item.info.code) && !replaced.has(item.info.code))) };
+      }
+    }
     result.forEach((item, index) => {
       if (item.status === 'fulfilled') {
         stockList = stockList.concat(item.value);

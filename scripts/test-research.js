@@ -113,6 +113,37 @@ test('research watch ignores stale quotes, persists matches once, and opens the 
     researchWatch.dispose();
   }
 });
+test('closing watches replay missed sessions in order, including expiry, and notify once', async () => {
+  const day = '2026-11-10';
+  const rule = { id: 'closed', jobId: 'job', code: 'sh600519', name: '样本', mode: 'close', direction: 'up', threshold: 10,
+    createdAt: Date.parse('2026-11-09T15:01:00+08:00'), expiresAt: Date.parse('2026-11-11T23:59:59+08:00') };
+  let saved = [rule, { ...rule, id: 'other', threshold: 15 }];
+  const messages = [];
+  let calls = 0;
+  const { researchWatch } = load('src/service/researchWatch.ts', {
+    vscode: { window: { showWarningMessage: async () => {} } },
+    '../shared/leekConfig': { LeekFundConfig: { getConfig: () => true } },
+    './marketData': { marketData: {
+      limitUpDates: async () => ({ data: ['2026-11-12', '2026-11-11', day, '2026-11-09'] }),
+      conditionCloses: async () => { calls++; return { data: { '2026-11-09': 18, [day]: 11, '2026-11-11': 8, '2026-11-12': 17 } }; },
+    } },
+    './research': { research: {} },
+    './webhook': { webhook: { notify: async (_, message) => messages.push(message) } },
+  });
+  const real = Date.now;
+  try {
+    Date.now = () => Date.parse('2026-11-12T16:00:00+08:00');
+    researchWatch.initialize({ globalState: { get: () => saved, update: async (_, rows) => { saved = rows; } } });
+    await until(() => !researchWatch.request);
+    await researchWatch.evaluate();
+    assert.equal(saved[0].match.tradeDate, day);
+    assert.equal(saved[1].expiredAt, rule.expiresAt);
+    assert.equal(calls, 1);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /历史补查/);
+  } finally { Date.now = real; researchWatch.dispose(); }
+});
+
 test('currency exposure excludes sold positions and never combines currencies', () => {
   const result = calculateExposure([position(), position({ code: 'sz000001' }), position({ code: 'hk00700' }), position({ code: 'usr_aapl', isSellOut: true })], [
     { code: 'sh600519', name: '一', price: 100, industry: '消费' }, { code: 'sz000001', name: '二', price: 300, industry: '金融' }, { code: 'hk00700', name: '三', price: 500 },
@@ -452,7 +483,7 @@ async function withWatch(initial, run) {
   let now = watchNow, saved = JSON.parse(JSON.stringify(initial)), enabled = true, writes = 0, failWrites = false;
   const notifications = [], prompts = [], inputs = [], picks = [];
   let quotes = async () => new Map([['sh600519', { price: 9, time: now }]]);
-  let close = async () => ({ data: 9, stale: false });
+  let close = async () => ({ data: { '2026-11-11': 9 }, stale: false });
   let calendar = async () => ({ data: ['2026-11-11', '2026-11-10'], stale: false });
   const requests = { quotes: 0, close: 0, calendar: 0 };
   let sourceJob = { id: 'job1', title: '原个股报告', createdAt: '2026-11-11T01:00:00Z', model: 'test-model', request: {}, stocks: [{ code: 'sh600519', name: '样本', report: body }] };
@@ -465,7 +496,7 @@ async function withWatch(initial, run) {
     './research': { research: { find: () => sourceJob } },
     './marketData': { marketData: {
       conditionQuotes: (...args) => { requests.quotes++; return quotes(...args); },
-      conditionClose: (...args) => { requests.close++; return close(...args); },
+      conditionCloses: (...args) => { requests.close++; return close(...args); },
       limitUpDates: (...args) => { requests.calendar++; return calendar(...args); },
     } },
     './webhook': { webhook: { notify: async (...args) => notifications.push(args) } },
@@ -518,9 +549,9 @@ test('paused and missing data are recorded separately and resuming alerts establ
 test('close checks retry missing prices, persist nonmatches and avoid duplicate requests after restart', async () => {
   await withWatch([watchRule({ mode: 'close' })], async h => {
     assert.equal(h.requests.close, 0); h.setNow(Date.parse('2026-11-11T15:06:00+08:00'));
-    h.setClose(async () => ({ data: 11, stale: true })); await h.service.evaluate();
+    h.setClose(async () => ({ data: { '2026-11-11': 11 }, stale: true })); await h.service.evaluate();
     assert.equal(h.saved[0].lastCheck.outcome, 'unavailable'); assert.equal(h.saved[0].match, undefined);
-    h.setClose(async () => ({ data: 9, stale: false })); await h.service.evaluate();
+    h.setClose(async () => ({ data: { '2026-11-11': 9 }, stale: false })); await h.service.evaluate();
     assert.equal(h.saved[0].lastCheck.price, 9); assert.equal(h.saved[0].lastCheck.outcome, 'sampled');
     const count = h.requests.close; await h.restart(); assert.equal(h.requests.close, count);
     assert.equal(h.saved[0].checks.filter(check => check.outcome === 'sampled').length, 1);
@@ -807,7 +838,11 @@ function historyHarness(native) {
 test('history retries a proxy-sensitive failure through the shared transport with original provenance', async () => {
   const calls = [];
   const ResearchData = historyHarness(async url => { calls.push(url); return [{ status: 0, hq: [['2026-11-30', '10', '12', '2', '20%', '9', '13', '100']] }]; });
-  const source = await new ResearchData().history('sh600519', '3m', new AbortController().signal);
+  const service = new ResearchData();
+  const source = await service.history('sh600519', '3m', new AbortController().signal);
+  const copy = await service.history('sh600519', '3m', new AbortController().signal);
+  assert.notEqual(source, copy);
+  assert.equal(copy.fetchedAt, source.fetchedAt);
   assert.equal(source.status, 'available'); assert.match(source.title, /搜狐/); assert.match(source.url, /sohu/);
   assert.equal(calls.length, 1); assert.match(source.content, /2026-11-30,10,12,13,9,100/);
 });

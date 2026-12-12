@@ -72,6 +72,11 @@ export default function PresentationSettings({ location }: { location?: { search
           message.success(event.data.data.command === 'clearXuanGuBaoAccount' ? '选股宝账号已清除' : '选股宝账号已安全保存');
           return;
         }
+        if (event.data.data.success && event.data.data.command === 'testWebhook') {
+          setError('');
+          message.success('连接成功，机器人已确认接收测试消息');
+          return;
+        }
         if (event.data.data.success) { setError(''); if (event.data.data.command === 'saveWebhook') hooksForm.resetFields(); message.success('设置已保存'); }
         else { setError(event.data.data.error || '保存失败'); message.error(event.data.data.error || '保存失败'); }
       }
@@ -163,7 +168,10 @@ export default function PresentationSettings({ location }: { location?: { search
         <Tabs.TabPane tab="Webhook 价格预警" key="webhook">
           <Card title="Webhook 价格预警" extra={<Switch aria-label="启用 Webhook 价格预警" checked={hooks.enabled} disabled={busy} onChange={enabled => send('toggleWebhook', { enabled })} />}>
             <Alert type="info" message="预警在编辑器运行时生效。保存地址不会自动开启推送；启用后，触发的股票价格预警将发送到已配置的机器人。" style={{ marginBottom: 16 }} />
-            <Space wrap style={{ marginBottom: 16 }}>{hooks.targets.map(target => <span key={target.provider}><Tag color={target.configured ? 'green' : 'default'}>{labels[target.provider]}：{target.configured ? '已配置' : '未配置'}</Tag>{target.configured && <Button size="small" disabled={busy} onClick={() => send('removeWebhook', { provider: target.provider })}>移除</Button>}</span>)}</Space>
+            <Space wrap style={{ marginBottom: 16 }}>{hooks.targets.map(target => <span key={target.provider}><Tag color={target.configured ? 'green' : 'default'}>{labels[target.provider]}：{target.configured ? '已配置' : '未配置'}</Tag>{target.configured && <Space size={4}>
+                <Button size="small" disabled={busy} onClick={() => send('testWebhook', { provider: target.provider })}>测试发送</Button>
+                <Button size="small" disabled={busy} onClick={() => send('removeWebhook', { provider: target.provider })}>移除</Button>
+              </Space>}</span>)}</Space>
             <Form form={hooksForm} layout="vertical">
               <Form.Item name="provider" label="机器人平台" rules={[{ required: true }]}><Select options={Object.entries(labels).map(([value, label]) => ({ value, label }))} /></Form.Item>
               <Form.Item name="url" label="Webhook 地址" rules={[{ required: true, type: 'url' }]}><Input.Password autoComplete="off" placeholder="填写完整 HTTPS 地址；已保存的地址不会回显" /></Form.Item>

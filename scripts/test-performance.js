@@ -81,6 +81,25 @@ async function main() {
   assert.equal(requests.filter(url => url.includes('eastmoney')).length, 1, 'missing industry is negatively cached');
   console.log('PASS coalesced requests, nonblocking industry lookup and negative cache');
 
+  const backup = new StockService({});
+  backup.updateIndustry = async () => {};
+  backup.getStockData = async () => { throw new Error('unavailable'); };
+  backup.getHKStockData = async () => [];
+  backup.fallback = async codes => codes.map(code => ({ info: { code, price: '21' } }));
+  assert.equal((await backup.getData(['sh600000'], 0))[0].info.price, '21');
+  const limit = load('src/shared/requestLimit.ts', {}).requestLimit(1);
+  const gate = defer(), signal = new AbortController(), order = [];
+  const firstTask = limit(() => gate.promise);
+  const cancelledRead = limit(async () => order.push('cancelled'), signal.signal);
+  const background = limit(async () => order.push('background'));
+  const foreground = limit(async () => order.push('foreground'), undefined, 1);
+  signal.abort();
+  await assert.rejects(cancelledRead, { name: 'AbortError' });
+  gate.resolve();
+  await Promise.all([firstTask, background, foreground]);
+  assert.deepEqual(order, ['foreground', 'background']);
+  console.log('PASS backup mainland quotes and cancellation with queue priority');
+
   const queued = new StockService({});
   const gates = [];
   queued.updateIndustry = async () => {};

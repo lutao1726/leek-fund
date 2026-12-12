@@ -18,6 +18,15 @@ const board = (i = 0) => ({ f12: 'BK' + String(1000 + i), f14: '行业' + i, f2:
 const stock = (i = 0) => ({ f12: String(600000 + i), f13: 1, f14: '股票' + i, f2: 10, f3: 0, f6: 1e8, f8: 1, f20: 1e10, f62: -1e6, f124: 1793950770 });
 const envelope = (rows, total = rows.length) => ({ rc: 0, data: { diff: rows, total } });
 
+test('watch prices accept only unadjusted closed days and exclude conflicting duplicates', async () => {
+  const service = new MarketDataService(async url => {
+    assert.equal(new URL(url).searchParams.get('param'), 'sh600519,day,,,400,');
+    return { code: 0, data: { sh600519: { day: [['2026-11-09', 1, 9], ['2026-11-10', 1, 11],
+      ['2026-11-10', 1, 12], ['2026-11-11', 1, 15]], qfqday: [['2026-11-09', 1, 100]] } } };
+  }, () => Date.parse('2026-11-11T15:04:00+08:00'));
+  assert.deepEqual((await service.conditionCloses('sh600519', signal())).data, { '2026-11-09': 9 });
+});
+
 test('limit-up snapshots use consecutive index sessions and retain the requested historical date', async () => {
   const calls = [];
   const row = (c, n, lbc, extra = {}) => ({ c, m: 0, n, lbc, fbt: 92500, lbt: 100000, zbc: 1, amount: 100, ...extra });

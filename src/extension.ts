@@ -36,6 +36,8 @@ import { webhook } from './service/webhook';
 import { BlameQuotes } from './service/blame';
 import { NewsPanel } from './webview/newsPanel';
 import { marketData } from './service/marketData';
+import { initializeBook } from './service/reviewBook';
+import { initializeInsights } from './service/reviewInsights';
 import { researchWatch } from './service/researchWatch';
 import { agent } from './service/agent';
 import { AgentView } from './webview/agentView';
@@ -84,7 +86,9 @@ export async function activate(context: ExtensionContext) {
   await authorReview.initialize(context);
   await initializeAuthorConsensus(context);
   await initializeAuthorFollowup(context);
+  initializeInsights(context, stockService);
   researchWatch.initialize(context);
+  initializeBook(context, stockService);
   context.subscriptions.push(researchWatch);
   await agent.initialize(context, stockService);
   const agentView = new AgentView(context);
@@ -147,8 +151,14 @@ export async function activate(context: ExtensionContext) {
   };
   void refreshQuotes().catch(error => Log.error('Initial quote fetch failed: ' + error));
   setIntervalTime();
-  binanceProvider.refresh();
-  binanceLoopTimer = setInterval(() => { binanceProvider.refresh(); }, 300000);
+  const refreshBinance = () => {
+    if (binanceTreeView?.visible || binanceService.hasBackgroundDemand()) binanceProvider.refresh();
+  };
+  refreshBinance();
+  context.subscriptions.push(binanceTreeView.onDidChangeVisibility(({ visible }) => {
+    if (visible) binanceProvider.refresh();
+  }));
+  binanceLoopTimer = setInterval(refreshBinance, 300000);
   forexLoopTimer = setInterval(() => { if (forexTreeView?.visible) forexProvider.refresh(); }, 120000);
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars

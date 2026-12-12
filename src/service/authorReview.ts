@@ -1,7 +1,7 @@
 import { ExtensionContext, Uri, workspace } from 'vscode';
 import { NewsService, normalizeXueQiuUserId } from '../explorer/newsService';
 import { LeekFundConfig } from '../shared/leekConfig';
-import { articleText, AuthorSync, validateArticle } from '../shared/authorReview';
+import { articleText, timelineText, AuthorSync, validateArticle } from '../shared/authorReview';
 import { AuthorReviewStore } from './authorReviewStore';
 class AuthorReviewService {
   private store?: AuthorReviewStore;
@@ -48,8 +48,8 @@ class AuthorReviewService {
             for (const row of rows) {
               try {
                 const postId = typeof row.id_str === 'string' ? row.id_str : typeof row.id === 'number' && !Number.isSafeInteger(row.id) ? '' : String(row.id);
-                if (!/^\d+$/.test(postId) || String(row.user?.id) !== id || typeof row.text !== 'string' || row.text.length > 200000) throw new Error();
-                const content = articleText(row.text), time = Number(row.created_at);
+                if (!/^\d+$/.test(postId) || String(row.user?.id) !== id) throw new Error();
+                const content = timelineText(row), time = Number(row.created_at);
                 articles.push(validateArticle({ author: String(row.user?.screen_name || `雪球作者 ${id}`),
                   title: typeof row.title === 'string' && row.title.trim() ? articleText(row.title) : content.slice(0, 80), content,
                   source: 'xueqiu', url: `https://xueqiu.com/${id}/${postId}`,

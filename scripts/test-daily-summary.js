@@ -55,4 +55,89 @@ test('simulated plan inspections never replace the real-ledger inspection summar
   assert.equal(build({ jobs: [simulated, actual] }).latestInspection.jobId, 'ledger');
   assert.equal(build({ jobs: [simulated] }).latestInspection, undefined);
 });
+const { MovementTracker, historySeries, recordHistory, disclosureCategory, followupReturns, reportChanges } = require('../src/shared/reviewInsights.ts');
+const { muted, defaultQuiet, validQuiet } = require('../src/shared/quietHours.ts');
+test('quiet windows filter types and codes across midnight, excluding the end', () => {
+  const settings = { ...defaultQuiet, enabled: true, codes: [quote.code], types: ['research'] };
+  assert(muted(settings, 'research', quote.code, now));
+  assert(!muted(settings, 'price', quote.code, now));
+  assert(!muted(settings, 'research', 'sz000001', now));
+  assert(!muted(settings, 'research', quote.code, Date.parse('2026-11-07T08:00:00+08:00')));
+  assert(!validQuiet({ ...settings, start: '25:00' }));
+  assert(muted({ ...settings, end: settings.start, codes: [] }, 'research', 'sz000001', now));
+});
+test('movement sampling detects price and volume changes, rejects stale feeds and clears removed codes', () => {
+  const tracker = new MovementTracker(), watched = new Set([quote.code]);
+  const time = Date.parse('2026-11-06T10:00:00+08:00');
+  for (let m = 0; m <= 15; m++) {
+    tracker.update([{ ...quote, price: m === 15 ? '103' : '100', volume: String(m * 10 + (m === 15 ? 40 : 0)),
+      time: '2026-11-06 10:' + String(m).padStart(2, '0') + ':00' }], watched, time + m * 60000);
+  }
+  assert.deepEqual(tracker.list('2026-11-06')[0].signals, ['快速拉升 +3.00%', '放量 5.0 倍', '突破近期高点']);
+  tracker.update([{ ...quote, price: '55' }], watched, time);
+  assert.equal(tracker.list('2026-11-06')[0].price, 103);
+  tracker.update([], new Set(), time);
+  assert.equal(tracker.list('2026-11-06').length, 0);
+});
+test('daily history excludes incomplete or old quotes and separates currencies and position changes', () => {
+  const record = { ...position, cost: 1000, currency: 'CNY', marketValue: 1200, quoteTime: '2026-11-07 00:09:00' };
+  const hash = s => s;
+  const start = recordHistory([], [record, { ...record, code: 'hk00700', currency: 'HKD', marketValue: undefined }], now, hash);
+  assert.equal(start.length, 1);
+  assert.equal(recordHistory(start, [record], now + 86400000, hash), start);
+  const next = recordHistory(start, [{ ...record, marketValue: 900, quoteTime: '2026-11-08 00:09:00' }], now + 86400000, hash);
+  const points = historySeries([...next, { ...next[1], basket: 'other', value: 100 }]);
+  assert.equal(points[0].percent, 20);
+  assert.equal(points[1].drawdown, 25);
+  assert.equal(points[1].cumulative, -25);
+  assert.equal(points[2].cumulative, 0);
+  assert.equal(points[2].drawdown, 25);
+  assert.equal(recordHistory(start, [{ ...record, marketValue: 999 }], now + 600000, hash).length, 1);
+});
+test('research compares invalidation text and evidence without mutating the baseline', () => {
+  const second = { ...job, id: 'new', createdAt: '2026-11-01T00:00:00Z', stocks: [{ code: quote.code, report: { ...body, invalidation: ['新条件'] },
+    evidence: { sources: [{ title: '公告', content: '变化' }] } }] };
+  const [comparison] = reportChanges([job, second], new Set([quote.code]));
+  assert.deepEqual(comparison.evidence, ['公告']);
+  assert.equal(comparison.current, 'new'); assert.equal(comparison.changed, 1);
+  assert.deepEqual(comparison.removed, ['失效']); assert.deepEqual(comparison.added, ['新条件']);
+});
+test('calendar distinguishes disclosures and author performance uses only subsequent closes', () => {
+  assert.equal(disclosureCategory('召开股东大会'), '股东会披露');
+  assert.equal(disclosureCategory('权益分派方案'), '分红披露');
+  assert.equal(disclosureCategory('第三季度报告'), '财报披露');
+  const perf = followupReturns({ '2026-11-06': 2, '2026-11-09': 10, '2026-11-10': 12 }, Date.parse('2026-11-06T15:00:00+08:00'));
+  assert.equal(perf.start, '2026-11-09');
+  assert.equal(Math.round(perf.intervals[0].percent), 20);
+  assert.equal(perf.intervals[1].percent, undefined);
+});
+const { ledger, matchesCombo, validCombo, closeReport } = require('../src/shared/reviewBook.ts');
+const { marketClock, quoteClock } = require('../src/shared/reviewInsights.ts');
+test('ledger replays partial sales and dividends with fees at the selected date', () => {
+  const csv = '2026-01-01,sh600519,买入,100,10,5\n2026-01-02,sh600519,卖出,40,12,2\n2026-01-03,sh600519,分红,60,0.2,1';
+  assert.equal(ledger(csv, '2026-01-01')[0].amount, 100);
+  assert.deepEqual(ledger(csv, '2026-01-03')[0], { code: 'sh600519', currency: 'CNY', amount: 60, cost: 603, realized: 76, dividend: 11 });
+  assert.throws(() => ledger(csv.replace('卖出,40', '卖出,101'), '2026-02-01'));
+  assert.throws(() => ledger(csv.replace('01-02', '02-31'), '2026-02-01'));
+});
+test('combined triggers require all active conditions and fresh samples', () => {
+  const rule = { code: 'sh600519', above: 10, rise: 2, volume: 2, near: 1, cooldown: 15, channel: '记录' };
+  assert.ok(matchesCombo(rule, 10, 2, 2, 10));
+  assert.ok(!matchesCombo(rule, 10, 2, undefined, 10));
+  assert.ok(!matchesCombo(rule, 10, 2, 2, 12));
+  assert.ok(!validCombo({ ...rule, cooldown: 0 }));
+});
+test('market days follow New York daylight saving and Hong Kong close', () => {
+  assert.equal(marketClock('HKD', now).close, '16:00');
+  assert.equal(quoteClock('USD', '2026-07-02 04:00:00').day, '2026-07-01');
+  assert.equal(quoteClock('USD', '2026-07-02 04:00:00').time, '16:00');
+  assert.equal(quoteClock('USD', '2026-12-02 05:00:00').time, '16:00');
+});
+test('archives only current mainland close quotes', () => {
+  const day = '2026-11-06';
+  const row = { watched: true, code: 'sh600519', quoteDate: day, percent: 1, quoteTime: day + ' 15:00:00' };
+  const base = { date: day, news: { today: 0, items: [] } };
+  assert.equal(closeReport({ ...base, rows: [{ ...row, quoteTime: day + ' 14:59:59' }] }), undefined);
+  assert.equal(closeReport({ ...base, rows: [row, { ...row, quoteDate: '2026-11-05' }] }).count, 1);
+});
 console.log(`${count}/${count} daily summary tests passed`);

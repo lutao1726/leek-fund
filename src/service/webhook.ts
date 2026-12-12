@@ -32,6 +32,25 @@ export class WebhookService {
     if (!['wecom', 'dingtalk', 'feishu'].includes(provider)) throw new Error('不支持的平台');
     await this.context?.secrets.delete(this.key(provider)); this.generation++;
   }
+  async test(provider: WebhookProvider) {
+    if (!['wecom', 'dingtalk', 'feishu'].includes(provider)) throw new Error('请选择机器人平台');
+    try {
+      const raw = await this.context?.secrets.get(this.key(provider));
+      if (!raw || !this.active) throw new Error();
+      const target = validateWebhook(JSON.parse(raw));
+      if (target.provider !== provider) throw new Error();
+      await this.send(target, 'LeekFund 价格预警\n这是一条 Webhook 连接与发送测试消息。');
+    } catch {
+      throw new Error('测试发送失败，请检查网络、机器人地址、签名密钥和关键词设置。');
+    }
+  }
+
+  private async send(target: WebhookTarget, text: string, cancelToken?: import('axios').CancelToken) {
+    const request = buildWebhook(target, text);
+    const result = await axios.post(request.url, request.body, { timeout: 8000, maxRedirects: 0, cancelToken });
+    if (!webhookSucceeded(target.provider, result.data)) throw new Error('机器人未确认接收');
+  }
+
   notify(key: string, text: string): Promise<void> {
     if (!this.active || !LeekFundConfig.getConfig('leek-fund.webhookEnabled', false)) return Promise.resolve();
     if (this.queued >= 30) { window.showWarningMessage('LeekFund：预警推送队列已满，本次仅保留编辑器内提醒。'); return Promise.resolve(); }
@@ -50,12 +69,10 @@ export class WebhookService {
           const wait = this.intervalMs - (Date.now() - (this.lastSent.get(provider) || 0));
           if (wait > 0) await new Promise<void>(resolve => { this.delay = { resolve, timer: setTimeout(() => { this.delay = undefined; resolve(); }, wait) }; });
           if (!this.active || generation !== this.generation || !LeekFundConfig.getConfig('leek-fund.webhookEnabled', false)) return;
-          const request = buildWebhook(JSON.parse(raw), `LeekFund 价格预警\n${text}`);
           const cancellation = axios.CancelToken.source();
           this.cancel = () => cancellation.cancel();
           this.lastSent.set(provider, Date.now());
-          const result = await axios.post(request.url, request.body, { timeout: 8000, maxRedirects: 0, cancelToken: cancellation.token });
-          if (!webhookSucceeded(provider, result.data)) throw new Error('机器人未确认接收');
+          await this.send(JSON.parse(raw), `LeekFund 价格预警\n${text}`, cancellation.token);
         } catch {
           // Never include Axios errors here: they contain the URL token and request payload.
           if (this.active && Date.now() - this.failures > 180000) {

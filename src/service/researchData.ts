@@ -23,6 +23,7 @@ async function cancellableGet(url: string, signal: AbortSignal, config: AxiosReq
 }
 
 export class ResearchData {
+  private readonly histories = new Map<string, { until: number; source: ResearchSource }>();
   async information(code: string, kind: StockInformationKind, signal: AbortSignal): Promise<ResearchSource> {
     const identities: Record<StockInformationKind, { id: string; title: string; kind: ResearchSource['kind']; url: string }> = {
       news: { id: 'S5', title: '东方财富个股新闻关键词检索（摘要）', kind: 'news_summary', url: 'https://so.eastmoney.com/' },
@@ -97,6 +98,10 @@ export class ResearchData {
   }
   async history(code: string, range: string, signal: AbortSignal): Promise<ResearchSource> {
     const fetchedAt = new Date().toISOString();
+    throwIfCancelled(signal);
+    const key = [code, range, new Date(Date.parse(fetchedAt) + 8 * 3600000).toISOString().slice(0, 10)].join(':');
+    const cached = this.histories.get(key);
+    if (cached && cached.until > Date.now()) return { ...cached.source, notes: cached.source.notes?.slice() };
     const hkOrUs = /^(hk|usr_)/i.test(code);
     const title = hkOrUs ? '腾讯财经历史日线' : '搜狐财经历史日线';
     const source: ResearchSource = { id: 'S2', title, kind: 'price_history', fetchedAt, status: 'missing', content: '' };
@@ -165,6 +170,11 @@ export class ResearchData {
       }
     } catch { /* Record missing evidence without manufacturing price history. */ }
     throwIfCancelled(signal);
+    if (source.status === 'available') {
+      this.histories.delete(key);
+      if (this.histories.size >= 64) this.histories.delete(this.histories.keys().next().value!);
+      this.histories.set(key, { until: Date.now() + 60000, source: { ...source, notes: source.notes?.slice() } });
+    }
     return source;
   }
 

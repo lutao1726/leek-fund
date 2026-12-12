@@ -68,7 +68,7 @@ export function registerPresentationBridge(panel: WebviewPanel, stocks: StockSer
       }
       return;
     }
-    if (!['savePresentationSettings', 'saveWebhook', 'removeWebhook', 'toggleWebhook', 'setBossMode'].includes(message.command)) return;
+    if (!['savePresentationSettings', 'saveWebhook', 'testWebhook', 'removeWebhook', 'toggleWebhook', 'setBossMode'].includes(message.command)) return;
     try {
       if (message.command === 'savePresentationSettings') {
         const settings = validatePreferences(message.data);
@@ -84,13 +84,14 @@ export function registerPresentationBridge(panel: WebviewPanel, stocks: StockSer
         if (typeof message.data !== 'boolean') throw new Error('老板模式开关值不正确');
         await LeekFundConfig.setConfig('leek-fund.bossMode', message.data);
       } else if (message.command === 'saveWebhook') await webhook.save(message.data);
+      else if (message.command === 'testWebhook') await webhook.test(message.data?.provider);
       else if (message.command === 'removeWebhook') await webhook.remove(message.data.provider);
       else {
         if (typeof message.data.enabled !== 'boolean') throw new Error('开关值不正确');
         await LeekFundConfig.setConfig('leek-fund.webhookEnabled', message.data.enabled);
       }
       if (message.command === 'savePresentationSettings') await send();
-      else if (message.command !== 'setBossMode') panel.webview.postMessage({ command: 'webhookStatus', data: await webhook.status() });
+      else if (message.command !== 'setBossMode' && message.command !== 'testWebhook') panel.webview.postMessage({ command: 'webhookStatus', data: await webhook.status() });
       panel.webview.postMessage({ command: 'presentationResult', data: { success: true, command: message.command } });
     } catch (error) { panel.webview.postMessage({ command: 'presentationResult', data: { success: false, command: message.command, error: (error as Error).message } }); }
   });

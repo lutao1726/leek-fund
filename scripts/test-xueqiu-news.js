@@ -5,7 +5,12 @@ function harness() {
   let init = async () => 'anonymous-cookie';
   let get = async () => ({ status: 200, data: { user: { id: 2657407918, screen_name: '何纯在南国' } } });
   const filename = path.resolve(__dirname, '../src/explorer/newsService.ts');
+  const limiter = new Module(filename, module);
+  limiter._compile(ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/shared/requestLimit.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, filename);
   const mocks = {
+    '../shared/requestLimit': limiter.exports,
     axios: { default: { get: async (...args) => { requests.push(args); return get(...args); } } },
     vscode: { TreeItem: class { constructor(label) { this.label = label; } }, Uri: { parse: uri => uri }, window: { showWarningMessage: async text => { warnings.push(text); } }, commands: { executeCommand() {} } },
     '../shared/utils': { randHeader: () => ({}) },
@@ -70,5 +75,55 @@ function harness() {
   assert.equal(configured.state.initCalls, 0, 'configured cookies must skip anonymous bootstrap');
   const rejected = harness(); rejected.setInit(async () => { throw new Error('bootstrap unavailable'); });
   assert.equal((await new rejected.NewsService().getNewsUserList(['2657407918'])).length, 1);
+  let active = 0, peak = 0;
+  h.setGet(async (_, { params: { user_id: id } }) => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    if (id === '3') throw { response: { status: 404 } };
+    return { status: 200, data: { user: { screen_name: id } } };
+  });
+  const ids = Array.from({ length: 15 }, (_, i) => String(i + 1));
+  const [first, second] = await Promise.all([service.getNewsUserList([...ids, '3']), service.getNewsUserList(['99'])]);
+  assert.equal(peak, 4);
+  assert.deepEqual(first.map(row => row.id), ids);
+  assert.equal(first[2].command.command, 'vscode.open');
+  assert.equal(second[0].label, '99');
+  const initial = h.requests.length;
+  await service.getNewsUserList(['1', '2']);
+  assert.equal(h.requests.length, initial, 'valid profiles use the cache');
+  h.state.cookie = 'different-session';
+  const before = h.requests.length;
+  const burst = await Promise.all(Array.from({ length: 50 }, (_, i) =>
+    service.getNewsUserList(i % 2 ? ids.slice().reverse() : ids)));
+  assert.equal(h.requests.length - before, ids.length);
+  assert.deepEqual(burst[1].map(row => row.id), ids.slice().reverse());
+  await service.getNewsUserList(['3']);
+  assert.equal(h.requests.length - before, ids.length + 1);
+  h.state.cookie = 'another-session';
+  const profileReplies = [];
+  h.setGet(() => new Promise(resolve => profileReplies.push(name =>
+    resolve({ status: 200, data: { user: { screen_name: name } } }))));
+  const older = service.getNewsUserList(['7']);
+  await new Promise(resolve => setImmediate(resolve));
+  h.state.cookie = 'new-session';
+  const newer = service.getNewsUserList(['7']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(profileReplies.length, 2, 'account changes must isolate pending profiles');
+  profileReplies[0]('old');
+  await older;
+  const same = service.getNewsUserList(['7']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(profileReplies.length, 2, 'old completion must not evict the new request');
+  profileReplies[1]('new');
+  assert.equal((await newer)[0].label, 'new');
+  assert.equal((await same)[0].label, 'new');
+  h.setGet(async () => { throw { response: { status: 429, headers: { 'retry-after': '90' } } }; });
+  const count = h.requests.length;
+  await service.getNewsUserList(['100']);
+  await service.getNewsUserList(['101']);
+  assert.equal(h.requests.length, count + 1);
+  console.log('PASS 50 overlapping profile refreshes share 15 calls, preserve order and isolate account changes');
+  console.log('PASS bounded profile refreshes retain order and isolate failures');
   console.log('PASS: ID/link parsing, awaited initialization, configured/updated cookies, visible HTTP/HTML failures, timeline data, warning deduplication, bootstrap rejection');
 })().catch(error => { console.error(error); process.exitCode = 1; });

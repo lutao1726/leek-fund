@@ -59,6 +59,8 @@ export interface FundInfo {
   lowStop?: string | number;
   low?: string | number;
   time?: string;
+  unavailableQuote?: string;
+  lastKnown?: { price: string; time: string };
   updown?: string; // 涨跌值 price-yestclose
   unitPrice?: number; // 成本价格
   priceDate?: string; // 价格日期

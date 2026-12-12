@@ -4,50 +4,84 @@
  * @description: 雪球用户动态
  */
 
-import { ViewColumn } from 'vscode';
+import Axios from 'axios';
+import { timelineText } from '../shared/authorReview';
+import { ViewColumn, WebviewPanel } from 'vscode';
 import { NewsService } from '../explorer/newsService';
 import globalState from '../globalState';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import { formatDateTime } from '../shared/utils';
 
-async function openNews(
+const sessions = new WeakMap<WebviewPanel, { stop?: () => void }>();
+
+function openNews(
   newsService: NewsService,
   userId: string,
   userName: string,
   hideAvatar = false
 ) {
   const panel = ReusedWebviewPanel.create('newsWebview', `News(${userName})`, ViewColumn.One, {
-    enableScripts: true,
+    enableScripts: false,
     retainContextWhenHidden: true,
   });
 
-  const updateWebview = async () => {
-    const newsList: any | never = await newsService.getNewsData(userId);
-    const newsListHTML = xuqiuArticleTemp(newsList, hideAvatar);
-    panel.webview.html = getWebviewContent(newsListHTML);
-    console.log('updateWebview');
-  };
-  updateWebview();
-
-  // And schedule updates to the content every 20 seconds
-  if (globalState.newsIntervalTimer) {
-    clearInterval(globalState.newsIntervalTimer);
-    globalState.newsIntervalTimer = null;
+  if (!sessions.has(panel)) {
+    sessions.set(panel, {});
+    panel.onDidDispose(() => {
+      sessions.get(panel)?.stop?.();
+      sessions.delete(panel);
+    });
   }
-  globalState.newsIntervalTimer = setInterval(updateWebview, globalState.newsIntervalTime);
-
-  panel.onDidDispose(() => {
-    // When the panel is closed, cancel any future updates to the webview content
-    clearInterval(globalState.newsIntervalTimer);
-    globalState.newsIntervalTimer = null;
-  }, null);
+  const session = sessions.get(panel)!;
+  session.stop?.();
+  const source = Axios.CancelToken.source();
+  let timer: NodeJS.Timeout | undefined;
+  let articles: string[] = [];
+  let updated = '';
+  let lastError = '';
+  let failures = 0;
+  session.stop = () => {
+    source.cancel();
+    if (timer) clearTimeout(timer);
+  };
+  const refresh = async () => {
+    try {
+      const rows = await newsService.getNewsDataStrict(userId, source.token);
+      if (source.token.reason) return;
+      const next = xuqiuArticleTemp(rows, hideAvatar);
+      failures = 0;
+      if (updated && !lastError && articles.length === next.length && next.every((row, i) => articles[i] === row)) return;
+      lastError = '';
+      articles = next;
+      updated = formatDateTime(new Date());
+      panel.webview.html = getWebviewContent(articles, updated, articles.length ? '' : '暂无动态');
+    } catch (error) {
+      if (source.token.reason) return;
+      const message = error instanceof Error ? error.message : '请稍后重试';
+      failures++;
+      if (lastError === message && failures > 1) return;
+      lastError = message;
+      panel.webview.html = getWebviewContent(articles, updated, '刷新失败，' + message + (updated ? '。以下为上次刷新结果。' : ''));
+    } finally {
+      if (!source.token.reason) timer = setTimeout(refresh,
+        Math.min(300000, globalState.newsIntervalTime * 2 ** Math.min(failures, 4)));
+    }
+  };
+  panel.webview.html = getWebviewContent([], '', '正在加载动态…');
+  void refresh();
 }
 
-function getWebviewContent(newsListHTML: string[] = []) {
+function escapeText(value: unknown) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function getWebviewContent(newsListHTML: string[], updated: string, message: string) {
   return `
   <!DOCTYPE html>
 <html lang="en">
   <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https://*.xueqiu.com; style-src 'unsafe-inline'">
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>News</title>
@@ -233,35 +267,41 @@ function getWebviewContent(newsListHTML: string[] = []) {
   </head>
   <body>
     <div class="profiles__timeline__bd">
-      <span class="timer">数据时间：${formatDateTime(new Date())}</span>
+      <span class="timer">${updated ? '内容更新时间：' + updated : ''}</span>
+      <p role="status">${escapeText(message)}</p>
       ${newsListHTML.join('\n')}
     </div>
     <div style="width: 230px; margin: 10px auto">
-        <p style="color:#888">----最新10条信息(每20s自动刷新)----</p>
+        <p style="color:#888">正常每 ${globalState.newsIntervalTime / 1000} 秒刷新，失败后延长重试间隔</p>
       </div>
   </body>
 </html>
 `;
 }
 
-function xuqiuArticleTemp(newsList = [], hideAvatar = false) {
-  const htmlArr = [];
-  for (let article of newsList) {
-    const info = article as any;
-    info.userId = info.user.id;
-    const images = info.user.profile_image_url.split(',');
-    const img = `https:${info.user.photo_domain}${images[images.length - 1]}`;
-    const description = info.description.replace(/\/\/assets/g, 'https://assets');
+function xuqiuArticleTemp(newsList: any[], hideAvatar: boolean) {
+  const htmlArr: string[] = [];
+  for (const info of newsList) {
+    const userId = String(info?.user?.id ?? '');
+    const postId = String(info?.id_str ?? info?.id ?? '');
+    if (!/^\d+$/.test(userId) || !/^\d+$/.test(postId)) continue;
+    const image = String(info.user.profile_image_url || '').split(',').pop() || '';
+    const url = /^https?:|^\/\//.test(image) ? image : String(info.user.photo_domain || '') + image;
+    const img = escapeText(url.replace(/^(?:http:)?\/\//, 'https://'));
+    const description = escapeText(timelineText(info) || '暂无文字内容，点击时间查看原文').replace(/\n/g, '<br>');
+    const timestamp = Number(info.created_at);
+    const posted = Number.isFinite(timestamp) && timestamp > 0 && timestamp <= Date.now() + 300000
+      ? formatDateTime(new Date(timestamp)) : '查看原文';
 
-    let articleStr = `
+    const articleStr = `
     <article class="timeline__item">
         ${
-          hideAvatar
+          hideAvatar || !/^https:\/\/[a-z0-9.-]+\.xueqiu\.com\//i.test(img)
             ? ''
             : `<a
-        href="https://xueqiu.com/${info.userId}"
+        href="https://xueqiu.com/${userId}"
         target="_blank"
-        data-tooltip="${info.userId}"
+        data-tooltip="${userId}"
         class="avatar avatar-md"
         ><img
           src="${img}"
@@ -272,19 +312,19 @@ function xuqiuArticleTemp(newsList = [], hideAvatar = false) {
           <div class="timeline__item__info">
             <div>
               <a
-                href="https://xueqiu.com/${info.userId}"
+                href="https://xueqiu.com/${userId}"
                 target="_blank"
-                data-tooltip="${info.userId}"
+                data-tooltip="${userId}"
                 class="user-name"
-                >${info.user.screen_name}</a
+                >${escapeText(info.user.screen_name)}</a
               >
             </div>
             <a
-              href="https://xueqiu.com/${info.userId}/${info.id}"
+              href="https://xueqiu.com/${userId}/${postId}"
               target="_blank"
               data-id="157971116"
               class="date-and-source"
-              >${info.timeBefore} · 来自${info.source}</a
+              >${escapeText(posted)} · 来自${escapeText(info.source)}</a
             >
           </div>
           <div class="timeline__item__bd">
@@ -303,6 +343,7 @@ function xuqiuArticleTemp(newsList = [], hideAvatar = false) {
       `;
     htmlArr.push(articleStr);
   }
+  if (newsList.length && !htmlArr.length) throw new Error('动态格式异常');
   return htmlArr;
 }
 

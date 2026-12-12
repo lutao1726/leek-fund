@@ -9,6 +9,15 @@ export interface AuthorSync {
 export interface AuthorReviewState {
   articles: AuthorArticleSummary[]; syncing: boolean; error?: string; readOnly?: boolean; lastSync?: AuthorSync;
 }
+export function timelineText(row: { text?: unknown; description?: unknown }): string {
+  for (const value of [row.text, row.description]) {
+    if (typeof value !== 'string' || value.length > 200000) continue;
+    const text = articleText(value);
+    if (text) return text;
+  }
+  return '';
+}
+
 export function articleText(html: string): string {
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
     .replace(/<\s*(?:br\b[^>]*|\/(?:p|div|li|h[1-6])\s*)>/gi, '\n').replace(/<[^<>]*>/g, '')

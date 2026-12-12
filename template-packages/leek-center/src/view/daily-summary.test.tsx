@@ -52,3 +52,29 @@ test('review archive export failures remain visible on the daily summary page', 
   expect(screen.getByText('复盘档案写入失败')).toBeInTheDocument();
   expect(screen.getByText('测试股票')).toBeInTheDocument();
 });
+
+test('review panel requests the selected calendar and saves scoped quiet hours', async () => {
+  mount();
+  emit('dailySummarySnapshot', { ...snapshot, extra: { codes: [row.code], archive: [], contributions: [], movements: [], changes: [],
+    quiet: { enabled: false, start: '22:00', end: '08:00', types: ['price'], codes: [row.code] } } });
+  fireEvent.click(screen.getByText('加载本批公告与日历'));
+  expect(postMessage).toHaveBeenCalledWith('reviewCalendar', { index: 0 });
+  emit('reviewCalendarResult', { codes: [row.code], gaps: [], items: [{ code: row.code, category: '分红披露', date: snapshot.date, title: '分红情况' }] });
+  expect(screen.getByText(/分红情况/)).toBeInTheDocument();
+  emit('reviewCalendarResult', { codes: [row.code], gaps: [], pageIndex: 1, more: ['公告'], items: [] });
+  fireEvent.click(screen.getByText('继续加载本批第 2 页'));
+  expect(postMessage).toHaveBeenCalledWith('reviewCalendar', { index: 0, page: 2 });
+  emit('reviewCalendarResult', { codes: [row.code], gaps: [], pageIndex: 2, items: [] });
+  expect(screen.queryByText('继续加载本批第 2 页')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('复盘档案与提醒'));
+  emit('reviewBookData', { csv: '', balances: [], reports: [], notices: [], rules: [] });
+  fireEvent.click(await screen.findByText('交易流水'));
+  const csv = '2026-01-05,sh600519,买入,100,1350,5';
+  fireEvent.change(await screen.findByPlaceholderText(csv), { target: { value: csv } });
+  fireEvent.click(screen.getByText('保存完整流水'));
+  expect(postMessage).toHaveBeenCalledWith('changeReviewBook', { action: 'ledger', csv });
+  fireEvent.click(screen.getByText('消息免打扰'));
+  fireEvent.click(await screen.findByRole('switch'));
+  fireEvent.click(screen.getByText('保存免打扰'));
+  expect(postMessage).toHaveBeenCalledWith('saveQuietHours', expect.objectContaining({ enabled: true, codes: [row.code] }));
+});

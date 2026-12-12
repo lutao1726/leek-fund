@@ -27,6 +27,7 @@ export interface ResearchWatchRule {
   section?: 'conditions' | 'invalidation';
   expiresAt?: number;
   expiredAt?: number;
+  verifiedThrough?: string;
   lastCheck?: ResearchWatchCheck;
   checks?: ResearchWatchCheck[];
   reviews?: ResearchWatchReview[];
@@ -109,8 +110,8 @@ export function researchWatchMarkdown(rule: ResearchWatchRule, now: number): str
   const checks = { sampled: '已采样', unavailable: '数据不可用', paused: '核验已暂停', matched: '价格规则命中', expired: '观察已到期' };
   const reviews = { supported: '逻辑得到支持（人工）', invalidated: '逻辑被推翻（人工）', uncertain: '证据不足（人工）' };
   const source = rule.source;
-  const sections: [string, string[]][] = source ? [['支持依据', source.report.support], ['反对依据', source.report.counter],
-    ['后续观察条件', source.report.conditions], ['判断失效条件', source.report.invalidation], ['数据缺口与限制', source.report.limitations]] : [];
+  const sections = source ? [['支持依据', source.report.support], ['反对依据', source.report.counter],
+    ['后续观察条件', source.report.conditions], ['判断失效条件', source.report.invalidation], ['数据缺口与限制', source.report.limitations]] as const : [];
   return [`# ${rule.name} ${rule.code} · 研究复盘档案`,
     `导出时间（北京时间）：${time(now)}\n\n观察编号：${rule.id} · 原任务：${rule.jobId}`,
     '## 观察规则', rule.condition,

@@ -6,7 +6,7 @@ const assert = require('assert').strict;
 const axios = require('axios');
 const { EventEmitter } = require('events');
 
-function load(file, mocks) {
+function load(file, mocks, globals = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -14,7 +14,7 @@ function load(file, mocks) {
     exports, require: id => {
       if (!(id in mocks)) throw Error('Unexpected dependency ' + id);
       return mocks[id];
-    }, console: { log() {}, error() {}, warn() {} }, Date,
+    }, console: { log() {}, error() {}, warn() {} }, Date, ...globals,
   }, { filename: file });
   return exports;
 }
@@ -173,5 +173,68 @@ async function standaloneLifecycle() {
   console.log('PASS standalone news: ready-triggered load, coalesced refresh, cancellation and isolated reopen');
 }
 
-(async () => { await centerLifecycle(); await standaloneLifecycle(); })()
+async function timelineLifecycle() {
+  const view = panel(), pending = [], timers = new Set();
+  const service = { getNewsDataStrict: (id, token) => new Promise((resolve, reject) =>
+    pending.push({ id, token, resolve, reject })) };
+  const open = load('src/webview/news.ts', {
+    axios: { default: axios }, '../shared/authorReview': load('src/shared/authorReview.ts', {}), vscode: { ViewColumn: { One: 1 } },
+    '../globalState': { default: { newsIntervalTime: 20000 } },
+    '../shared/utils': { formatDateTime: () => '10:01' },
+    './ReusedWebviewPanel': { default: { create: (_, title, column, options) => {
+      assert.equal(options.enableScripts, false);
+      return view;
+    } } },
+  }, {
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  }).default;
+  function tick() {
+    assert.equal(timers.size, 1);
+    const [fn] = timers;
+    timers.delete(fn);
+    void fn();
+  }
+  open(service, '1', 'A');
+  open(service, '2', 'B');
+  assert(pending[0].token.reason);
+  assert.equal(timers.size, 0);
+  const row = { id: 3, user: { id: 2, screen_name: '<b>B</b>' },
+    description: '<p>正文&amp;内容</p><script>bad()</script>', source: '<iframe>' };
+  pending[1].resolve([null, row]);
+  await flush();
+  const html = view.webview.html;
+  assert(html.includes('正文&amp;内容') && html.includes('&lt;b&gt;B&lt;/b&gt;'));
+  assert(!html.includes('bad()') && !html.includes('<iframe>'));
+  pending[0].resolve([]);
+  await flush();
+  assert.equal(view.webview.html, html);
+  tick();
+  let writes = 0;
+  Object.defineProperty(view.webview, 'html', { configurable: true, get: () => html, set: () => writes++ });
+  pending[2].resolve([{ ...row, text: row.description, description: 'fallback' }]);
+  await flush();
+  assert.equal(writes, 0, 'unchanged full text must not reload the page');
+  Object.defineProperty(view.webview, 'html', { value: html, writable: true });
+  pending.splice(2, 1);
+  tick();
+  pending[2].reject(new Error('timeout'));
+  await flush();
+  assert(view.webview.html.includes('刷新失败') && view.webview.html.includes('正文&amp;内容'));
+  tick();
+  pending[3].resolve([]);
+  await flush();
+  const empty = view.webview.html;
+  assert(empty.includes('暂无动态') && !empty.includes('正文&amp;内容'));
+  tick();
+  view.close();
+  assert(pending[4].token.reason);
+  pending[4].resolve([row]);
+  await flush();
+  assert.equal(view.webview.html, empty);
+  assert.equal(timers.size, 0);
+  console.log('PASS Xueqiu timeline lifecycle and escaped rendering');
+}
+
+(async () => { await timelineLifecycle(); await centerLifecycle(); await standaloneLifecycle(); })()
   .catch(error => { console.error(error); process.exitCode = 1; });

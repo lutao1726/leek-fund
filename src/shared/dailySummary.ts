@@ -20,7 +20,7 @@ export interface SummaryRow {
   quoteTime?: string; quoteDate?: string; industry?: string; latestReport?: SummaryReport; latestAttempt?: SummaryAttempt;
 }
 export interface SummaryNews {
-  id: string; source: NewsSource; text: string; time: number; date?: string; receivedAt?: number;
+  id: string; url?: string; source: NewsSource; text: string; time: number; date?: string; receivedAt?: number;
   matches: { code: string; name: string; held: boolean; reason: string }[];
 }
 export interface SummaryCurrency extends PortfolioTotal {
@@ -138,7 +138,9 @@ export function buildDailySummary(input: {
       if (reason) matches.push({ code: row.code, name: row.name, held: row.held, reason });
     }
     if (!matches.length) continue;
-    const item = { id: normalized.id, source: normalized.source, text: plainText(normalized.text).slice(0, 1800),
+    const original = raw.source?.data?.url || raw.source?.data?.history?.url;
+    const url = typeof original === 'string' && /^https:\/\/(?:www\.cls\.cn|flash\.jin10\.com)\/detail\/[\w-]+$/.test(original) ? original : undefined;
+    const item = { url, id: normalized.id, source: normalized.source, text: plainText(normalized.text).slice(0, 1800),
       time: normalized.time, date: normalized.time > 0 ? summaryDate(normalized.time) : undefined, receivedAt: raw.receivedAt, matches };
     // A replayed cache entry cannot move an article's publication time forward.
     if (!news.has(item.id) || news.get(item.id)!.time < item.time) news.set(item.id, item);
