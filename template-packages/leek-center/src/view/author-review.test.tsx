@@ -10,6 +10,30 @@ beforeAll(() => {
   const style = window.getComputedStyle; window.getComputedStyle = element => style(element);
 });
 beforeEach(() => jest.clearAllMocks());
+test('changes archive page sizes, resets to page one and keeps the selector on a single page', async () => {
+  const { container } = render(<AuthorReview />);
+  const articles = Array.from({ length: 115 }, (_, i) => ({ ...article, id: String(i), title: '文章-' + i }));
+  const show = (count: number) => emit('authorReviewState', { syncing: false, articles: articles.slice(0, count) });
+  const rows = () => container.querySelectorAll('tr[data-row-key]').length;
+  const selectSize = async (size: number) => {
+    fireEvent.mouseDown(container.querySelector('.ant-pagination-options-size-changer .ant-select-selector')!);
+    fireEvent.click(await screen.findByText(size + ' / page', { selector: '.ant-select-item-option-content' }));
+    expect(rows()).toBe(size);
+    expect(screen.getByText('文章-0')).toBeInTheDocument();
+  };
+  show(115);
+  expect(rows()).toBe(10);
+  fireEvent.click(container.querySelector('.ant-pagination-item-2')!);
+  expect(screen.getByText('文章-10')).toBeInTheDocument();
+  await selectSize(20);
+  await selectSize(50);
+  await selectSize(100);
+  fireEvent.click(container.querySelector('.ant-pagination-item-2')!);
+  expect(rows()).toBe(15);
+  show(32);
+  expect(rows()).toBe(32);
+  await selectSize(10);
+}, 30000);
 test('imports author evidence, preserves failed drafts and closes only after successful persistence', () => {
   render(<AuthorReview />); expect(postMessage).toHaveBeenCalledWith('getAuthorReview');
   fireEvent.click(screen.getByRole('button', { name: '导入文章' }));

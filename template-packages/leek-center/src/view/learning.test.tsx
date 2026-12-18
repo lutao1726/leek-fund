@@ -26,6 +26,27 @@ test('loads the catalog then reads an article; refresh fetches both again', asyn
   await reply('learningCatalog', catalog); expect(last('learningArticle').force).toBe(true);
   await reply('learningArticle', article(first, '最新正文')); expect(screen.getByText('最新正文')).toBeInTheDocument();
 });
+test('accepts same-origin host relays and ignores foreign, embedded and unrelated messages', async () => {
+  render(<Learning />);
+  const host = {} as Window;
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const send = async (command: string, data: object, source = host, origin = window.location.origin) => {
+    await act(async () => { window.dispatchEvent(new MessageEvent('message', { source, origin, data: { command, data } })); });
+  };
+  try {
+    const payload = { id: last('learningCatalog').id, result: catalog };
+    await send('learningResult', payload, host, 'https://unrelated.example');
+    await send('learningResult', payload, frame.contentWindow!);
+    await send('learningResult', { ...payload, id: 'wrong' });
+    expect(postMessage).not.toHaveBeenCalledWith('learningArticle', expect.anything());
+    await send('learningResult', payload);
+    await send('learningResult', { id: last('learningArticle').id, result: article() });
+    expect(screen.getByText('正文内容')).toBeInTheDocument();
+    await send('learningAuthState', { account: 'relay-user' });
+    expect(screen.getByText(/relay-user/)).toBeInTheDocument();
+  } finally { frame.remove(); }
+});
 test('refresh failures retain the displayed article and allow retry', async () => {
   render(<Learning />); await reply('learningCatalog', catalog); await reply('learningArticle', article());
   fireEvent.click(screen.getByRole('button', { name: /刷新内容/ })); await reply('learningCatalog', undefined, '网络失败');

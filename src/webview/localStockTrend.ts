@@ -1,5 +1,9 @@
 export const localTrendStyles = `
   #local-trend { margin: 12px auto; max-width: 1120px; }
+  #trend-periods { display:flex; gap:4px; margin-bottom:14px; }
+  #trend-periods button { background:transparent; color:var(--vscode-foreground); border:0; border-radius:4px; padding:5px 14px; cursor:pointer; }
+  #trend-periods button:hover { background:var(--vscode-list-hoverBackground); }
+  #trend-periods button[aria-pressed=true] { background:var(--vscode-button-secondaryBackground); color:var(--vscode-button-secondaryForeground); box-shadow:inset 0 -2px var(--vscode-focusBorder); font-weight:600; }
   #trend-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
   #trend-heading { font-size: 18px; margin: 0; }
   #trend-price { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -11,6 +15,12 @@ export const localTrendStyles = `
 
 export const localTrendMarkup = `
   <section id="local-trend" aria-labelledby="trend-heading">
+    <div id="trend-periods" role="group" aria-label="走势周期">
+      <button data-period="minute">分时</button>
+      <button data-period="day">日线</button>
+      <button data-period="week">周线</button>
+      <button data-period="month">月线</button>
+    </div>
     <div id="trend-summary">
       <h1 id="trend-heading">分时走势</h1>
       <span id="trend-price"></span>
@@ -31,10 +41,118 @@ export const localTrendScript = `
   const timeLabel = minute => String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
   const state = api.getState();
   let snapshot = state?.id === viewId ? state.snapshot : undefined;
+  const labels = { minute: '分时', day: '日线', week: '周线', month: '月线' };
+  const periods = document.querySelectorAll('#trend-periods button');
+  let period = state?.id === viewId && Object.hasOwn(labels, state.period) ? state.period : 'minute';
+  const historyByPeriod = state?.id === viewId ? state.historyByPeriod || {} : {};
   let hovered;
+  let barIndex;
+  function remember() { api.setState({ id: viewId, snapshot, period, historyByPeriod }); }
+  function selectPeriod(next) {
+    period = next;
+    periods.forEach(item => item.setAttribute('aria-pressed', String(item.dataset.period === period)));
+    document.getElementById('trend-heading').textContent = period === 'minute' ? '分时走势' : labels[period];
+    hovered = barIndex = undefined;
+    canvas.onpointermove = null;
+    canvas.width = canvas.width;
+    price.textContent = dataTime.textContent = '';
+    canvas.setAttribute('aria-label', labels[period] + '行情');
+    trendStatus.textContent = '正在请求' + labels[period] + '行情…';
+    remember();
+    drawTrend();
+  }
+  periods.forEach(item => item.onclick = () => {
+    if (period === item.dataset.period) return;
+    selectPeriod(item.dataset.period);
+    post('stockTrendWatch', { period, restart: true });
+  });
+  function drawCandles() {
+    const bars = historyByPeriod[period];
+    if (!bars) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+    const style = getComputedStyle(canvas);
+    const ink = style.getPropertyValue('--vscode-descriptionForeground').trim() || '#888';
+    const grid = style.getPropertyValue('--vscode-editorWidget-border').trim() || '#777';
+    const left = 60, right = Math.max(61, w - 12), top = 12, bottom = Math.round(h * .70), base = h - 26;
+    const rows = bars.rows.slice(-Math.max(12, Math.min(120, Math.floor((right-left)/8))));
+    const index = Math.min(barIndex ?? rows.length - 1, rows.length - 1);
+    const row = rows[index];
+    const prev = bars.rows[bars.rows.length - rows.length + index - 1];
+    const digits = rows.some(r => r.slice(1,5).some(v => Math.abs(v*100 - Math.round(v*100)) > .00001)) ? 3 : 2;
+    const fmt = value => Number(value).toFixed(digits);
+    price.textContent = fmt(row[2]) + (prev ? '  ' + (+row[2] > +prev[2] ? '+' : '') + percentage(+row[2], +prev[2]) : '');
+    dataTime.textContent = row[0] + ' · 开 ' + fmt(row[1]) + '  高 ' + fmt(row[3]) + '  低 ' + fmt(row[4]) +
+      '  收 ' + fmt(row[2]) + '  量 ' + (row[5] ? Number(row[5]).toLocaleString() : '—') + ' · ' + bars.source;
+    canvas.setAttribute('aria-label', labels[period] + '蜡烛图，' + dataTime.textContent + '，' + price.textContent);
+    const min = Math.min(...rows.map(r => +r[4])), max = Math.max(...rows.map(r => +r[3]));
+    const padding = Math.max((max-min)*.06, .01);
+    const step = (right-left)/rows.length;
+    const body = Math.max(1, Math.min(18, Math.floor(step*.66)));
+    const y = value => top + (max + padding - value)/(max-min+padding*2)*(bottom-top);
+    const volume = Math.max(1, ...rows.map(r => +r[5] || 0));
+    const line = (x1,y1,x2,y2,color) => {
+      ctx.strokeStyle = color;
+      ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    };
+    ctx.font = '11px sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = ink;
+    for (let i=0; i<=4; i++) {
+      const value = max+padding-(max-min+2*padding)*i/4;
+      line(left,y(value),right,y(value),grid);
+      ctx.fillText(fmt(value),left-6,y(value));
+    }
+    line(left,base,right,base,grid);
+    ctx.fillText('成交量',left-6,bottom+18);
+    if (barIndex !== undefined) {
+      const center = left+(index+.5)*step;
+      ctx.setLineDash([3,3]);
+      line(center,top,center,base,ink);
+      line(left,y(row[2]),right,y(row[2]),ink);
+      ctx.setLineDash([]);
+    }
+    rows.forEach((r,i) => {
+      const x = Math.round(left+(i+.5)*step)+.5;
+      const up = +r[2] > +r[1];
+      const color = up ? '#ef5350' : +r[2] < +r[1] ? '#20ab82' : ink;
+      const a = y(r[1]), b = y(r[2]), size = Math.max(1,Math.abs(a-b));
+      line(x,y(r[3]),x,Math.min(a,b),color);
+      line(x,Math.max(a,b),x,y(r[4]),color);
+      ctx.fillStyle = color;
+      const draw = (position,height) => {
+        if (up && body > 2 && height > 2) ctx.strokeRect(x-body/2,position,body,height);
+        else ctx.fillRect(x-body/2,position,body,height);
+      };
+      draw(Math.min(a,b),size);
+      if (+r[5] > 0) {
+        const v = Math.max(1,(base-bottom-12)*r[5]/volume);
+        draw(base-v,v);
+      }
+    });
+    ctx.fillStyle = ink;
+    const ticks = Math.min(rows.length, Math.max(1, Math.floor((right-left)/94)));
+    for (let i=0; i<ticks; i++) {
+      const t = ticks === 1 ? 1 : i/(ticks-1);
+      ctx.textAlign = t === 1 ? 'right' : t === 0 ? 'left' : 'center';
+      ctx.fillText(rows[Math.round(t*(rows.length-1))][0],left+t*(right-left),base+15);
+    }
+    canvas.onpointermove = event => {
+      const offset = event.clientX - canvas.getBoundingClientRect().left;
+      const next = Math.max(0,Math.min(rows.length-1, Math.floor((offset-left)/step)));
+      if (next !== barIndex) { barIndex = next; drawTrend(); }
+    };
+  }
   const axisMinute = minute => minute > 690 ? Math.max(690, minute - 90) : minute;
   function drawTrend() {
-    if (!snapshot || canvas.clientWidth === 0) return;
+    if (!canvas.clientWidth) return;
+    if (period !== 'minute') return drawCandles();
+    if (!snapshot) return;
     const points = snapshot.points;
     const current = hovered ?? points[points.length - 1];
     const previous = snapshot.previousClose;
@@ -106,15 +224,27 @@ export const localTrendScript = `
       if (nearest !== hovered) { hovered = nearest; drawTrend(); }
     };
   }
-  canvas.onpointerleave = () => { hovered = undefined; drawTrend(); };
+  canvas.onpointerleave = () => { hovered = barIndex = undefined; drawTrend(); };
   new ResizeObserver(drawTrend).observe(canvas);
   new MutationObserver(drawTrend).observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
-  if (snapshot) drawTrend();
+  selectPeriod(period);
   function updateTrend(message) {
+    if ((message.period || 'minute') !== period) return;
+    if (period !== 'minute') {
+      if (message.candles) {
+        historyByPeriod[period] = message.candles;
+        remember();
+        drawTrend();
+      }
+      trendStatus.textContent = message.status === 'error'
+        ? (historyByPeriod[period] ? '更新失败，保留上次' + labels[period] + '。' : '暂时无法获取' + labels[period] + '，请重试。')
+        : '未复权 · 定时刷新 · 最新一根可能尚未收盘';
+      return;
+    }
     if (message.snapshot) {
       snapshot = message.snapshot;
       hovered = undefined;
-      api.setState({ id: viewId, snapshot });
+      remember();
       drawTrend();
     }
     if (message.status === 'error') {

@@ -1,3 +1,4 @@
+import { decodeDailyHistory } from '../shared/dailyHistory';
 import { get } from 'https';
 import { fetchMarketJSON } from './marketData';
 
@@ -164,6 +165,46 @@ function waitForRefresh(ms: number, signal: AbortSignal) {
     const timeout = setTimeout(finish, ms);
     signal.addEventListener('abort', finish, { once: true });
   });
+}
+
+const intervals = { day: 101, week: 102, month: 103 };
+export type CandlePeriod = keyof typeof intervals;
+export interface CandleSnapshot { rows: string[][]; source: string }
+
+export function parseCandles(raw: any, symbol: string, period: CandlePeriod, east: boolean): CandleSnapshot | undefined {
+  const data = raw?.data;
+  const market = symbol.startsWith('sh') ? 1 : 0;
+  if (east ? raw?.rc !== 0 || data?.code !== symbol.slice(2) || String(data.market) !== String(market) : raw?.code !== 0) return;
+  const values = east ? data.klines : data?.[symbol]?.[period];
+  if (!Array.isArray(values) || values.length > 5000) return;
+  const day = east ? values.map(row => typeof row === 'string' ? row.split(',') : null) : values;
+  const through = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
+  const { rows } = decodeDailyHistory({ data: { [symbol]: { day } } }, symbol, { through });
+  if (rows.length) return { rows: rows.slice(-240), source: east ? '东方财富' : '腾讯行情' };
+}
+
+export async function watchCandles(symbol: string, period: CandlePeriod, signal: AbortSignal,
+  publish: (snapshot?: CandleSnapshot) => void) {
+  if (!/^(sh|sz|bj)\d{6}$/.test(symbol) || !Object.prototype.hasOwnProperty.call(intervals, period)) return;
+  const secid = (symbol.startsWith('sh') ? '1.' : '0.') + symbol.slice(2);
+  const urls = [
+    'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + secid + '&klt=' + intervals[period] +
+      '&fqt=0&end=20500101&lmt=240&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61',
+    'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + symbol + ',' + period + ',,,240,'
+  ];
+  while (!signal.aborted) {
+    let snapshot: CandleSnapshot | undefined;
+    for (const url of urls) {
+      try {
+        const raw = await fetchMarketJSON(url, AbortSignal.any([signal, AbortSignal.timeout(6000)]));
+        snapshot = parseCandles(raw, symbol, period, url === urls[0]);
+      } catch { /* Try the other source unless the panel stopped watching. */ }
+      if (signal.aborted) return;
+      if (snapshot) break;
+    }
+    publish(snapshot);
+    await waitForRefresh(duringTradingHours() ? 30000 : 120000, signal);
+  }
 }
 
 export async function watchStockTrend(

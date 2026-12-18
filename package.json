@@ -1048,7 +1048,7 @@
     "check": "tsc --noEmit -p ./ && tsc --noEmit -p template-packages/leek-center",
     "test:core": "node scripts/test-core.js",
     "test:stock-information": "node scripts/test-stock-information.js",
-    "test:market": "node scripts/test-market.js",
+    "test:market": "node scripts/test-market.js && node scripts/test-stock-trend.js",
     "test:research": "node scripts/test-daily-history.js && node scripts/test-research.js && node scripts/test-research-comparison.js && node scripts/test-research-history.js",
     "test:author-review": "node scripts/test-author-review.js",
     "test:author-consensus": "node scripts/test-author-consensus.js",

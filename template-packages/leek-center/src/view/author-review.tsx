@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Input, message, Modal, Popconfirm, Select, Space, Table, Tag, Typography } from 'antd';
 import type { AuthorArticle, AuthorReviewState } from '../../../../src/shared/authorReview';
 import { postMessage } from '@/utils/common';
 import AuthorConsensus from '@/components/author-consensus';
@@ -8,6 +8,7 @@ const day = (value?: string) => value ? new Date(Date.parse(value) + 8 * 3600000
 const empty = () => ({ author: '', title: '', content: '', url: '', publishedAt: '' });
 export default function AuthorReview() {
   const [state, setState] = useState<AuthorReviewState>({ articles: [], syncing: false });
+  const [pagination, setPagination] = useState({ current: 1, pageSize: 10 });
   const [articleIds, setArticleIds] = useState<string[]>([]);
   const [query, setQuery] = useState(''), [author, setAuthor] = useState<string>();
   const [since, setSince] = useState(''), [until, setUntil] = useState('');
@@ -60,7 +61,15 @@ export default function AuthorReview() {
     </Space>
     <Typography.Paragraph type="secondary">时间筛选使用北京时间的文章发布时间；未提供发布时间的文章仅在未设置日期筛选时显示。</Typography.Paragraph>
     <AuthorConsensus articles={state.articles.filter(row => articleIds.includes(row.id))} />
-    <Table rowKey="id" rowSelection={{ selectedRowKeys: articleIds, onChange: keys => setArticleIds(keys as string[]), getCheckboxProps: row => ({ disabled: articleIds.length >= 20 && !articleIds.includes(row.id) }) }} dataSource={articles} pagination={{ pageSize: 10, hideOnSinglePage: true }} scroll={{ x: 800 }} columns={[
+    <Table rowKey="id" rowSelection={{ selectedRowKeys: articleIds, onChange: keys => {
+      if (keys.length > 20) message.warning('最多选择 20 篇文章，已保留前 20 篇');
+      setArticleIds(keys.slice(0, 20) as string[]);
+    }, getCheckboxProps: row => ({ disabled: articleIds.length >= 20 && !articleIds.includes(row.id) }) }} dataSource={articles} pagination={{
+      ...pagination, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
+      hideOnSinglePage: articles.length <= 10,
+      onChange: (current, pageSize = pagination.pageSize) =>
+        setPagination({ current: pageSize === pagination.pageSize ? current : 1, pageSize }),
+    }} scroll={{ x: 800 }} columns={[
       { title: '文章', render: (_, row) => <Button type="link" onClick={() => { selectedRef.current = row.id; setSelected(row.id); setDetail(undefined); postMessage('selectAuthorArticle', { id: row.id }); }}>{row.title}</Button> },
       { title: '作者', dataIndex: 'author' }, { title: '来源', render: (_, row) => <Tag>{row.source === 'xueqiu' ? '雪球' : '手动导入'}</Tag> },
       { title: '发布时间', render: (_, row) => time(row.publishedAt) }, { title: '归档时间', render: (_, row) => time(row.importedAt) },

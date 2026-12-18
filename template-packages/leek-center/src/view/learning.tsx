@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Card, Col, Empty, Input, List, Row, Select, Space, Spin, Tabs, Tag, Typography, message } from 'antd';
 import { BookOutlined, ReloadOutlined, ExportOutlined, GithubOutlined } from '@ant-design/icons';
 import type { LearningArticle, LearningCatalog, LearningResource, LearningResult } from '../../../../src/shared/learning';
-import { useLearningClient } from '@/services/learning';
+import { isLearningMessage, useLearningClient } from '@/services/learning';
 import LearningMarkdown from '@/components/learning-markdown';
 import LearningVisual from '@/components/learning-visual';
 import './learning.less';
@@ -35,7 +35,7 @@ export default function Learning() {
   }, [request]);
   useEffect(() => {
     const receive = (event: MessageEvent) => {
-      if (event.source && event.source !== window) return;
+      if (!isLearningMessage(event)) return;
       if (event.data?.command === 'learningAuthState') setAccount(typeof event.data.data?.account === 'string' ? event.data.data.account : undefined);
     };
     window.addEventListener('message', receive); return () => window.removeEventListener('message', receive);

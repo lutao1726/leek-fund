@@ -6,7 +6,7 @@ import stockTrendPic from './stockTrendPic';
 import globalState from '../globalState';
 import { getEastMoneyHost } from './proxyService/proxyConfig';
 import { installBossMode } from './bossMode';
-import { TrendSnapshot, watchStockTrend } from '../service/stockTrendData';
+import { CandleSnapshot, watchCandles, TrendSnapshot, watchStockTrend } from '../service/stockTrendData';
 import { localTrendMarkup, localTrendScript, localTrendStyles } from './localStockTrend';
 
 interface TrendSession {
@@ -75,6 +75,16 @@ function stockTrend(code: string, name: string, stockCode: string) {
         stopWatch(session);
         const watch = new AbortController();
         session.watch = watch;
+        const period = message.period;
+        if (period === 'day' || period === 'week' || period === 'month') {
+          const send = (candles?: CandleSnapshot) => {
+            if (session.watch !== watch || watch.signal.aborted) return;
+            void panel.webview.postMessage({ command: 'stockTrendUpdate', id: session.id, period, candles,
+              status: candles ? 'polling' : 'error' });
+          };
+          void watchCandles(session.symbol, period, watch.signal, send).catch(() => send());
+          return;
+        }
         const publish = (snapshot: TrendSnapshot | undefined, status: 'live' | 'polling' | 'error') => {
           if (session.watch !== watch || watch.signal.aborted) return;
           session.snapshot = snapshot ?? session.snapshot;
@@ -180,21 +190,21 @@ function stockTrend(code: string, name: string, stockCode: string) {
       const show = details.hidden;
       details.hidden = !show;
       document.getElementById('local-trend').hidden = show;
-      toggle.textContent = show ? '返回分时走势' : '完整行情 / K 线';
+      toggle.textContent = show ? '返回本地走势' : '完整行情 / K 线';
       toggle.setAttribute('aria-expanded', String(show));
       if (show) {
         post('stockTrendStop');
         requestDetails();
       } else {
         document.getElementById('stock-chart').removeAttribute('src');
-        post('stockTrendWatch');
+        post('stockTrendWatch', { period });
         drawTrend();
       }
     });
     document.getElementById('retry-chart').addEventListener('click', () => {
       if (!details.hidden) { requestDetails(); return; }
-      trendStatus.textContent = '正在重新请求分时行情…';
-      post('stockTrendWatch', { restart: true });
+      trendStatus.textContent = '正在重新请求行情…';
+      post('stockTrendWatch', { restart: true, period });
     });
     document.getElementById('open-chart-picture')?.addEventListener('click', () => {
       post('stockTrendPicture');
@@ -212,7 +222,7 @@ function stockTrend(code: string, name: string, stockCode: string) {
     });
     if (local) {
       const syncVisibility = () => {
-        post(document.hidden || !details.hidden ? 'stockTrendStop' : 'stockTrendWatch');
+        post(document.hidden || !details.hidden ? 'stockTrendStop' : 'stockTrendWatch', { period });
       };
       document.addEventListener('visibilitychange', syncVisibility);
       syncVisibility();

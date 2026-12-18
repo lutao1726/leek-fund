@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { postMessage } from '@/utils/common';
 let serial = 0;
+
+// Trae and VS Code relay extension messages from a same-origin outer frame.
+// The injected API masks window.parent, so comparing it to event.source fails.
+export function isLearningMessage(event: MessageEvent) {
+  if (event.origin && event.origin !== window.location.origin) return false;
+  if (!event.source || event.source === window) return true;
+  if (!event.origin || event.origin === 'null') return false;
+  return !Array.from(document.querySelectorAll('iframe')).some(frame => frame.contentWindow === event.source);
+}
 export function useLearningClient() {
   const pending = useRef(new Map<string, { finish: (error?: string, result?: any) => void }>());
   useEffect(() => {
     const requests = pending.current;
     const receive = (event: MessageEvent) => {
-      if (event.source && event.source !== window) return;
+      if (!isLearningMessage(event)) return;
       if (event.data?.command !== 'learningResult') return;
       const { id, error, result } = event.data.data || {};
       requests.get(id)?.finish(error, result);
