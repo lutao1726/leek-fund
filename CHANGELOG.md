@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+### 4.4.6 (2026-12-19)
+
+* 金十快讯改用金十官网公开快讯接口轮询，无需配置 MCP Token 即可在 LeekFund News 面板与 OUTPUT 查看实时快讯。
+* 新增金十公开数据源模块，支持频道过滤、广告与工具推送剔除、首次加载 20 条初始化及按时间排序。
+* 金十轮询按 30 秒间隔增量推送并去重，失败时退避到 60 秒重试；销毁时清理定时器并中止在途请求。
+* 移除已失效的金十 WebSocket 明文帧解析；设置页 MCP 测试连接拉取的历史快讯仍可去重补入。
+* 同步更新金十快讯自动化测试，覆盖过滤、初始化、增量推送、去重、失败退避与销毁清理。
+
 ### 4.4.4 (2026-12-02)
 
 * 优化研究报告引用校验：兼容中文括号及分组编号，定位具体错误栏目和条目，区分事实引用与缺失资料说明。

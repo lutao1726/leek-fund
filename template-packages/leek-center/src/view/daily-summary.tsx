@@ -139,7 +139,7 @@ export default function DailySummary() {
               postMessage('reviewStocks', { action: ['add','remove','export'][i], codes: batch.toLowerCase().split(/[，,\s]+/).filter(Boolean) })}>{label}</Button>)}
           </Space>
         </details>
-        <Table size={compact ? 'small' : 'middle'} rowKey="code" dataSource={rows} columns={columns} scroll={{ x: 950 }} pagination={{ pageSize: 10, hideOnSinglePage: true }} locale={{ emptyText: <Empty description={snapshot.rows.length ? '没有符合筛选条件的标的' : '添加自选或持仓后，这里会汇总行情与研究'} /> }} />
+        <Table size={compact ? 'small' : 'middle'} rowKey="code" dataSource={rows} columns={columns} scroll={{ x: 950 }} pagination={{ defaultPageSize: 10, hideOnSinglePage: rows.length <= 10 }} locale={{ emptyText: <Empty description={snapshot.rows.length ? '没有符合筛选条件的标的' : '添加自选或持仓后，这里会汇总行情与研究'} /> }} />
       </Card>
       <Card title="相关快讯" extra={<Typography.Text type="secondary">缓存接收于 {timestamp(snapshot.news.updatedAt)}</Typography.Text>} style={{ marginBottom: 20 }}>
         <Space wrap style={{ marginBottom: 16 }}><Select aria-label="快讯时间范围" value={newsScope} onChange={setNewsScope} style={{ width: 150 }} options={[{ value: 'today', label: '今日发布' }, { value: 'recent', label: '最近3个自然日' }, { value: 'all', label: '全部缓存' }]} /><Checkbox checked={heldNews} onChange={event => setHeldNews(event.target.checked)}>仅关联持仓</Checkbox><Typography.Text type="secondary">最近 {snapshot.news.cached} 条缓存中关联 {snapshot.news.matched} 条 · 关键词匹配，需核实原文</Typography.Text></Space>
@@ -149,7 +149,7 @@ export default function DailySummary() {
           <Checkbox checked={unread} onChange={e => onlyUnread(e.target.checked)}>只看未读</Checkbox>
           <Button onClick={() => mark(Array.from(new Set([...news.map(n => n.id), ...read])).slice(0, 500))}>当前结果标为已读</Button>
         </Space>
-        <List dataSource={news} pagination={news.length > 10 ? { pageSize: 10 } : false} locale={{ emptyText: <Empty description={snapshot.news.cached ? '当前范围没有匹配快讯，可切换时间范围或查看新闻快讯' : '暂无共享快讯缓存，等待现有数据源推送'} /> }} renderItem={item => <List.Item style={{ display: 'block' }}>
+        <List dataSource={news} pagination={news.length > 10 ? { defaultPageSize: 10 } : false} locale={{ emptyText: <Empty description={snapshot.news.cached ? '当前范围没有匹配快讯，可切换时间范围或查看新闻快讯' : '暂无共享快讯缓存，等待现有数据源推送'} /> }} renderItem={item => <List.Item style={{ display: 'block' }}>
           <Space wrap><Tag>{newsSourceLabels[item.source]}</Tag>
             {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer">原文</a>}
             <Button type="link" onClick={() => save(saved.some(n => n.id === item.id) ? saved.filter(n => n.id !== item.id) : [item, ...saved].slice(0, 100))}>{saved.some(n => n.id === item.id) ? '取消收藏' : '收藏稍后读'}</Button>

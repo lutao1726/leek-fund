@@ -208,88 +208,141 @@ async function main() {
   assert.deepEqual(xgbCancellations, [xgbRequests[0].options.cancelToken, xgbRequests[2].options.cancelToken], 'destruction cancels only in-flight requests, never completed requests');
   console.log('PASS news polling cancels HTTP work, ignores late authentication/responses and clears scheduled refreshes');
 
-  const activeIntervals = new Set(), activeTimeouts = new Set(); let sequence = 0;
-  class Socket { constructor() { this.handlers = {}; } addEventListener(name, fn) { this.handlers[name] = fn; } removeAllListeners() {} close() {} send() {} }
-  Socket.OPEN = 1;
-  let tokenChange;
-  let historyToken;
-  let tokenListenerDisposed = false;
-  const history = [];
-  const historyEntry = { id: '20261111123456000000', title: '金十标题', content: '金十正文', time: 1794371696000, important: false };
-  globalState.context = { secrets: { onDidChange: listener => {
-    tokenChange = listener;
-    return { dispose() { tokenListenerDisposed = true; } };
-  } } };
+  // ---- 金十公开快讯源：src/service/jin10Feed.ts + Jin10FlushService.ts ----
+  const bjTime = ms => new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const feedRequests = [];
+  const fakeFetch = (url, options) => {
+    const gate = defer();
+    feedRequests.push({ url, options, gate });
+    return gate.promise;
+  };
+  const feed = load('src/service/jin10Feed.ts', {}, {
+    fetch: fakeFetch, URL, AbortSignal, AbortController,
+  });
+  const okJson = body => ({ ok: true, status: 200, json: async () => body });
+  assert.equal(feed.parseJin10FeedTime('2026-12-19 17:01:56'), Date.parse('2026-12-19T17:01:56+08:00'));
+  assert(Number.isNaN(feed.parseJin10FeedTime('bad')));
+  assert(Number.isNaN(feed.parseJin10FeedTime(undefined)));
+  const baseItem = (id, time, extra = {}) => ({ id: String(id), time, type: 0, important: 0, channel: [1, 2], data: { content: `快讯 ${id}` }, extras: { ad: false }, ...extra });
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(1, '2026-12-19 17:00:00')), true);
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(2, '2026-12-19 17:00:00', { channel: [9] })), false, 'other channels are dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(3, '2026-12-19 17:00:00', { extras: { ad: true } })), false, 'ad extras are dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(4, '2026-12-19 17:00:00', { data: { content: '<a href="#"><img src="x"/></a>' } })), false, 'image-only ad blocks are dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(5, '2026-12-19 17:00:00', { data: { content: '开通VIP会员享专属权益' } })), false, 'VIP promo text is dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(6, '2026-12-19 17:00:00', { data: { content: '主力资金流向 前十大个股' } })), false, 'tool push items are dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(7, '2026-12-19 17:00:00', { data: { content: '   ' } })), false, 'empty content is dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(8, '2026-12-19 17:00:00', { type: 99 })), false, 'unknown types are dropped');
+  assert.equal(feed.isJin10FeedDisplayable(baseItem(9, 'bad-time')), false, 'invalid time is dropped');
+  assert.equal(feed.isJin10FeedDisplayable({ ...baseItem(10, '2026-12-19 17:00:00'), type: 1, data: { name: '非农就业', actual: 1 } }), true);
+  assert.equal(feed.isJin10FeedDisplayable({ ...baseItem(11, '2026-12-19 17:00:00'), type: 1, data: { name: '' } }), false);
+  assert.equal(feed.isJin10FeedDisplayable(null), false);
+
+  const fixedNow = Date.parse('2026-12-19T17:10:00+08:00');
+  const recent3 = [0, 1, 2].map(i => baseItem(100 + i, bjTime(fixedNow - (i + 1) * 60000)));
+  const older25 = Array.from({ length: 25 }, (_, i) => baseItem(200 + i, bjTime(fixedNow - (11 + i) * 60000)));
+  const bootstrapped = feed.selectJin10Bootstrap([...recent3, ...older25], fixedNow);
+  assert.equal(bootstrapped.length, 20, 'bootstrap tops up to 20 items');
+  assert.deepEqual(Array.from(bootstrapped.slice(-3), item => item.id), ['102', '101', '100'], 'recent items stay and come last');
+  assert.equal(bootstrapped[0].id, '216', 'oldest needed item is taken first from older news');
+  assert(bootstrapped.every((item, index) => index === 0 || feed.parseJin10FeedTime(item.time) >= feed.parseJin10FeedTime(bootstrapped[index - 1].time)), 'bootstrap is chronological');
+  const recent20 = Array.from({ length: 24 }, (_, i) => baseItem(300 + i, bjTime(fixedNow - (i + 1) * 10000)));
+  assert.equal(feed.selectJin10Bootstrap([...recent20, ...older25], fixedNow).length, 24, 'recent window alone is enough');
+  assert.equal(feed.selectJin10Bootstrap([...older25], fixedNow).length, 20);
+
+  const feedBase = feedRequests.length;
+  const listPromise = feed.fetchJin10FlashList();
+  assert.equal(feedRequests.length, feedBase + 1);
+  const requested = new URL(feedRequests[feedBase].url);
+  assert.equal(requested.origin + requested.pathname, 'https://flash-api.jin10.com/get_flash_list');
+  assert.equal(requested.searchParams.get('channel'), '-8200');
+  assert.equal(requested.searchParams.get('vip'), '1');
+  assert.equal(feedRequests[feedBase].options.headers['x-app-id'], 'bVBF4FyRTn5NJF5n');
+  assert.equal(feedRequests[feedBase].options.headers['x-version'], '1.0.0');
+  assert.equal(feedRequests[feedBase].options.headers.Origin, 'https://www.jin10.com');
+  assert(feedRequests[feedBase].options.signal instanceof AbortSignal, 'request carries an abort signal');
+  feedRequests[feedBase].gate.resolve(okJson({ status: 200, message: 'OK', data: [baseItem('f1', '2026-12-19 17:00:00')] }));
+  assert.equal((await listPromise).length, 1);
+  const httpFail = feed.fetchJin10FlashList();
+  feedRequests[feedBase + 1].gate.resolve({ ok: false, status: 503, json: async () => ({}) });
+  await assert.rejects(httpFail, /HTTP 503/);
+  const payloadFail = feed.fetchJin10FlashList();
+  feedRequests[feedBase + 2].gate.resolve(okJson({ status: 400, message: 'rate limited' }));
+  await assert.rejects(payloadFail, /rate limited/);
+
+  const printed = [];
+  const pendingTimers = new Map();
+  let timerSequence = 0;
+  const warnings = [];
   const Jin10 = load('src/output/flash-news/impl/Jin10FlushService.ts', {
-    ws: Socket, '../../../globalState': { default: globalState }, '../NewsFlushServiceAbstractClass': {
-      default: class { print(_text, source) { history.push(source); } },
+    '../NewsFlushServiceAbstractClass': {
+      default: class { print(text, source) { printed.push({ text, source }); } },
     },
-    '../../../shared/jin10Auth': { getJin10Token: async () => historyToken, JIN10_TOKEN_KEY: 'jin10-token' },
-    '../../../service/jin10Flash': { listJin10Flash: async () => [historyEntry] },
+    '../../../service/jin10Feed': feed,
   }, {
     AbortController,
-    setInterval: () => { activeIntervals.add(++sequence); return sequence; },
-    clearInterval: id => activeIntervals.delete(id),
-    setTimeout: fn => { activeTimeouts.add(++sequence); return sequence; },
-    clearTimeout: id => activeTimeouts.delete(id),
+    console: { log() {}, info() {}, error() {}, warn: (...args) => warnings.push(args.join(' ')) },
+    setTimeout: (fn, ms) => { const id = ++timerSequence; pendingTimers.set(id, { fn, ms }); return id; },
+    clearTimeout: id => { pendingTimers.delete(id); },
   }).default;
-  const news = new Jin10({});
-  const flush = () => new Promise(resolve => setImmediate(resolve));
-  await flush();
-  assert.equal(history.length, 0);
-  historyToken = 'test-only-token';
-  tokenChange({ key: 'jin10-token' });
-  await flush();
-  assert.equal(history.length, 1);
-  assert.equal(history[0].data.history.url, 'https://flash.jin10.com/detail/20261111123456000000');
-  tokenChange({ key: 'jin10-token' });
-  await flush();
-  assert.equal(history.length, 1);
-  const frame = value => {
-    const body = Buffer.from(JSON.stringify(value));
-    const result = Buffer.alloc(4 + body.length);
-    result.writeUInt16LE(1000, 0); result.writeUInt16LE(body.length, 2); body.copy(result, 4);
-    return result;
+  const fireTimer = () => {
+    const entry = pendingTimers.entries().next().value;
+    pendingTimers.delete(entry[0]);
+    entry[1].fn();
+    return entry[1].ms;
   };
-  const validMessage = { id: 'live', type: 0, action: 1, channel: [1], time: '2026-12-01T12:00:00+08:00', data: { content: '有效快讯' } };
-  for (const invalid of [null, { ...validMessage, type: 99 }, { ...validMessage, channel: null },
-    { ...validMessage, time: 'bad' }, { ...validMessage, id: undefined },
-    { ...validMessage, data: { content: '<b></b>' } }]) news.processData(frame(invalid));
-  news.processData(Buffer.alloc(2));
-  const truncated = frame(validMessage); news.processData(truncated.subarray(0, truncated.length - 1));
-  assert.equal(history.length, 1, 'invalid frames cannot publish or consume the valid message ID');
-  news.processData(frame(validMessage));
-  news.processData(frame(validMessage));
-  assert.equal(history.length, 2, 'valid messages publish once after malformed messages');
-  news.processData(frame({ ...validMessage, id: 'economic', type: 1, data: { name: '经济指标', actual: 0 } }));
-  assert.equal(history.length, 3);
-  news.ws.handlers.open(); news.openSocket(); news.ws.handlers.open();
-  assert.equal(activeIntervals.size, 1);
-  const oldSocket = news.ws;
-  oldSocket.handlers.close(); assert.equal(activeTimeouts.size, 1);
-  assert.equal(activeIntervals.size, 0, 'disconnect stops heartbeat immediately');
-  news.openSocket();
-  assert.equal(activeTimeouts.size, 0, 'manual reopen cancels pending reconnect');
-  news.ws.handlers.open();
-  news.ws.handlers.open();
-  assert.equal(activeIntervals.size, 1, 'duplicate open events cannot leak heartbeat timers');
-  oldSocket.handlers.open();
-  oldSocket.handlers.close();
-  assert.equal(activeIntervals.size, 1, 'stale socket events cannot affect the replacement');
-  assert.equal(activeTimeouts.size, 0);
-  const finalSocket = news.ws;
-  finalSocket.handlers.close();
-  news.destroy(); assert.equal(activeIntervals.size, 0); assert.equal(activeTimeouts.size, 0);
-  finalSocket.handlers.open();
-  finalSocket.handlers.close();
-  news.publishHistory([{ ...historyEntry, id: 'late-history' }]);
-  tokenChange({ key: 'jin10-token' });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const reqBase = feedRequests.length;
+  const jin10Service = new Jin10({});
+  assert.equal(feedRequests.length, reqBase + 1, 'service polls immediately on construction');
+  const nowMs = Date.now();
+  const liveItems = [
+    baseItem('a3', bjTime(nowMs - 60000)),
+    baseItem('a2', bjTime(nowMs - 120000)),
+    baseItem('a1', bjTime(nowMs - 180000)),
+    ...Array.from({ length: 25 }, (_, i) => baseItem(400 + i, bjTime(nowMs - (11 + i) * 60000))),
+  ];
+  feedRequests[reqBase].gate.resolve(okJson({ status: 200, data: liveItems }));
   await flush();
-  assert.equal(history.length, 3, 'disposed services never publish history');
-  assert.equal(activeIntervals.size, 0);
-  assert.equal(activeTimeouts.size, 0);
-  assert.equal(tokenListenerDisposed, true);
-  console.log('PASS reconnect and destroy clean up heartbeat and reconnect timers');
+  assert.equal(printed.length, 20, 'bootstrap publishes 20 items');
+  assert.deepEqual(printed.slice(-3).map(item => item.source.data.id), ['a1', 'a2', 'a3'], 'bootstrap is published oldest first');
+  assert(printed.every(item => item.source.type === 'jin10' && Number.isFinite(item.source.time) && item.source.time > 0));
+  assert(printed[printed.length - 1].text.includes('（https://flash.jin10.com/detail/a3）'), 'content keeps the jin10 detail link');
+  assert.equal(pendingTimers.size, 1);
+  jin10Service.publishHistory([{ id: 'm1', title: '金十标题', content: '金十正文', time: 1794371696000, important: true }]);
+  assert.equal(printed.length, 21);
+  assert.equal(printed[20].source.data.history.url, 'https://flash.jin10.com/detail/m1');
+  jin10Service.publishHistory([{ id: 'm1', title: '金十标题', content: '金十正文', time: 1794371696000, important: true }]);
+  assert.equal(printed.length, 21, 'history entries are deduplicated');
+
+  assert.equal(fireTimer(), 30_000, 'next poll is scheduled after 30s');
+  assert.equal(feedRequests.length, reqBase + 2);
+  feedRequests[reqBase + 1].gate.resolve(okJson({ status: 200, data: [baseItem('a5', bjTime(nowMs + 60000)), baseItem('a4', bjTime(nowMs + 30000)), ...liveItems] }));
+  await flush();
+  assert.equal(printed.length, 23);
+  assert.deepEqual(printed.slice(-2).map(item => item.source.data.id), ['a4', 'a5'], 'only new items are published, oldest first');
+  assert.equal(fireTimer(), 30_000);
+  feedRequests[reqBase + 2].gate.resolve(okJson({ status: 200, data: [baseItem('a5', bjTime(nowMs + 60000)), baseItem('a4', bjTime(nowMs + 30000))] }));
+  await flush();
+  assert.equal(printed.length, 23, 'repeated ids are never republished');
+  assert.equal(fireTimer(), 30_000);
+  feedRequests[reqBase + 3].gate.resolve({ ok: false, status: 502, json: async () => ({}) });
+  await flush();
+  assert.equal(printed.length, 23);
+  assert.equal(warnings.length, 1, 'poll failures are logged once');
+  assert.equal([...pendingTimers.values()][0].ms, 60_000, 'failure backs off the next poll');
+  fireTimer();
+  assert.equal(feedRequests.length, reqBase + 5);
+  const inFlight = feedRequests[reqBase + 4];
+  jin10Service.destroy();
+  assert.equal(inFlight.options.signal.aborted, true, 'destroy aborts the in-flight request');
+  assert.equal(pendingTimers.size, 0, 'destroy clears the scheduled poll');
+  inFlight.gate.resolve(okJson({ status: 200, data: [baseItem('late', bjTime(nowMs + 90000))] }));
+  await flush();
+  assert.equal(printed.length, 23, 'disposed services never publish late responses');
+  assert.equal(pendingTimers.size, 0);
+  jin10Service.publishHistory([{ id: 'late-history', title: '标题', content: '正文', time: 1794371696000, important: false }]);
+  assert.equal(printed.length, 23, 'disposed services never publish history');
+  console.log('PASS jin10 public feed filters/bootstrap, polls incrementally, backs off on failure and aborts on destroy');
   const { QuoteUpdates } = load('src/shared/quoteUpdates.ts', {});
   const transport = new QuoteUpdates();
   const rows = Array.from({ length: 1000 }, (_, index) => ({ id: String(index), info: { code: String(index), price: '10', name: 'test' } }));

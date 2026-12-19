@@ -78,3 +78,19 @@ test('review panel requests the selected calendar and saves scoped quiet hours',
   fireEvent.click(screen.getByText('保存免打扰'));
   expect(postMessage).toHaveBeenCalledWith('saveQuietHours', expect.objectContaining({ enabled: true, codes: [row.code] }));
 });
+
+test('changes stock page size and keeps it when paging and refreshing', async () => {
+  const { container } = mount();
+  const rows = Array.from({ length: 51 }, (_, i) => ({ ...row, code: 'sh' + (600000 + i) }));
+  const refresh = () => emit('dailySummarySnapshot', { ...snapshot, rows });
+  const count = () => container.querySelectorAll('tr[data-row-key]').length;
+  refresh();
+  expect(count()).toBe(10);
+  fireEvent.mouseDown(container.querySelector('.ant-pagination-options .ant-select-selector')!);
+  fireEvent.click(screen.getByText(/^20\s*\/\s*page$/));
+  await act(async () => { await Promise.resolve(); });
+  expect(count()).toBe(20);
+  fireEvent.click(container.querySelector('.ant-pagination-item-3')!);
+  refresh();
+  expect(count()).toBe(11);
+});
