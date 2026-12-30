@@ -1,87 +1,73 @@
-import { ExtensionContext } from 'vscode';
+import type { ExtensionContext } from 'vscode';
 import { DEFAULT_LABEL_FORMAT } from './shared/constant';
-import { Telemetry } from './shared/telemetry';
-import { ForexData } from './shared/typed';
+import type { ForexData } from './shared/typed';
 
-const deviceId = Math.random().toString(16).substr(2) + Math.random().toString(32).substr(2);
-
-let context: ExtensionContext = undefined as unknown as ExtensionContext;
-
-let telemetry: Telemetry | any = null;
-
-let iconType = 'arrow';
-
-let stocksRemind: Record<string, any> = {};
-let showEarnings = 1; // 是否展示盈亏
-let remindSwitch = 1; // 是否打开提示
-let kLineChartSwitch = 0; // k线图类型 1筹码分布K线图，0常规k线图
-let newsIntervalTime = 20000; // 新闻刷新频率（毫秒）
-let labelFormat = DEFAULT_LABEL_FORMAT;
-
-let stockHeldTipShow = true; // 是否开启股票持仓提示
-
-let aStockCount = 0;
-let usStockCount = 0;
-let hkStockCount = 0;
-let cnfStockCount = 0; // 期货数量
-let hfStockCount = 0; // 海外期货数量
-let noDataStockCount = 0;
-let isHolidayChina = false; // 初始化状态，默认是false，免得API有问题，就当它不是好了，可以继续运行
-
-let showStockErrorInfo = true; // 控制只显示一次错误弹窗（临时处理）
-let immersiveBackground = true; // 图表是否沉浸式背景
-
-let isDevelopment = false; // 是否开发环境
-
-let stockPrice = {}; // 缓存数据
-let stockPriceCacheDate = '2020-10-30';
-
-let forexList: Array<ForexData> = []; // 外汇信息
-
-// 选股宝快讯数据
-let xuanGuBaoNews: {
+export interface XuanGuBaoNewsState {
   messages: Array<any>;
   next_cursor: string;
   lastUpdate: number;
-  allDayMessages: Array<any>; // 全量当天新闻
-} = {
-  messages: [],
-  next_cursor: '',
-  lastUpdate: 0,
-  allDayMessages: []
-};
+  /** 全量当天新闻 */
+  allDayMessages: Array<any>;
+}
 
-export default {
-  context,
-  telemetry,
-  iconType,
-  deviceId,
-  showEarnings,
-  newsIntervalTime,
-  aStockCount,
-  usStockCount,
-  hkStockCount,
-  cnfStockCount, // 期货
-  hfStockCount, // 海外期货
-  noDataStockCount,
-  /**
-   * 当天是否中国节假日（在插件启动时获取）
-   */
-  isHolidayChina,
-  stocksRemind,
-  remindSwitch,
-  kLineChartSwitch,
-  labelFormat,
-  showStockErrorInfo,
-  immersiveBackground,
-  isDevelopment,
+/**
+ * 插件运行期共享状态（显式字段 + 默认值）。
+ * 仍以默认导出的单例供既有 `globalState.xxx` 读写；新代码请优先通过服务/参数传递状态，
+ * 不要继续往这里堆字段。测试可用 `new AppState()` 获得隔离实例或调用 `reset()`。
+ */
+export class AppState {
+  context!: ExtensionContext;
+  iconType = 'arrow';
+  /** 仅用于匿名设备标识（已不再上报遥测，保留以兼容旧调用） */
+  readonly deviceId = Math.random().toString(16).substr(2) + Math.random().toString(32).substr(2);
+  stocksRemind: Record<string, any> = {};
+  /** 是否展示盈亏 */
+  showEarnings = 1;
+  /** 是否打开提醒 */
+  remindSwitch = 1;
+  /** K 线图类型：1 筹码分布 K 线图，0 常规 K 线图 */
+  kLineChartSwitch = 0;
+  /** 新闻刷新频率（毫秒） */
+  newsIntervalTime = 20000;
+  labelFormat = DEFAULT_LABEL_FORMAT;
+  /** 是否开启股票持仓提示 */
+  stockHeldTipShow = true;
+  aStockCount = 0;
+  usStockCount = 0;
+  hkStockCount = 0;
+  /** 期货数量 */
+  cnfStockCount = 0;
+  /** 海外期货数量 */
+  hfStockCount = 0;
+  noDataStockCount = 0;
+  /** 当天是否中国节假日（插件启动时异步获取；默认 false，接口异常时按非节假日继续运行） */
+  isHolidayChina = false;
+  /** 控制只显示一次错误弹窗 */
+  showStockErrorInfo = true;
+  /** 图表是否沉浸式背景 */
+  immersiveBackground = true;
+  isDevelopment = false;
+  /** 缓存的持仓/成本配置 */
+  stockPrice: Record<string, any> = {};
+  stockPriceCacheDate = '2020-10-30';
+  /** 外汇信息 */
+  forexList: Array<ForexData> = [];
+  xuanGuBaoNews: XuanGuBaoNewsState = {
+    messages: [],
+    next_cursor: '',
+    lastUpdate: 0,
+    allDayMessages: [],
+  };
 
-  stockPrice,
-  stockPriceCacheDate,
+  /** 恢复默认值（保留 context 与 deviceId）。 */
+  reset(): void {
+    const context = this.context;
+    const fresh = new AppState();
+    Object.assign(this, fresh);
+    this.context = context;
+  }
+}
 
-  stockHeldTipShow,
+const globalState = new AppState();
 
-  forexList,
-
-  xuanGuBaoNews
-};
+export default globalState;

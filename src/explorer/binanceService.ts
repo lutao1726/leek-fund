@@ -15,7 +15,8 @@ import { LeekFundConfig } from '../shared/leekConfig';
 import { binanceCode } from '../shared/binance';
 import { binanceQuotes } from './binanceQuotes';
 import { readPositions } from '../shared/portfolio';
-import { events, randHeader, sortData } from '../shared/utils';
+import { randHeader, sortData } from '../shared/utils';
+import { events } from '../shared/events';
 import { LeekService } from './leekService';
 
 type PairQuote = { data: any; symbol: string };
@@ -39,12 +40,7 @@ export default class BinanceService extends LeekService {
     const res: any = await Axios.get(this.parisUrl, {
       headers: randHeader(),
       timeout: 10000,
-    }).catch((err) => {
-      globalState.telemetry.sendEvent('error: binanceService', {
-        url: this.parisUrl,
-        status: Number(err?.response?.status) || 0,
-      });
-    });
+    }).catch(() => undefined);
     if (res && res.data) {
       return res.data.symbols?.map((i: any) => `${i.baseAsset}_${i.quoteAsset}`);
     }
@@ -76,7 +72,6 @@ export default class BinanceService extends LeekService {
         ]);
         return left.concat(right);
       }
-      globalState.telemetry?.sendEvent('error: binanceService', { url: this.ticker24hrUrl, status: Number(error?.response?.status) || 0 });
       return pairs.map(symbol => ({ data: null, symbol }));
     }
   }

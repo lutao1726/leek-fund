@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import OpenAI from 'openai';
 import { AgentModel, AgentUserError } from '../shared/agent';
-import { parseAiKeys, requestWithAiKeys } from '../shared/aiKeys';
+import { requestWithAiKeys } from '../shared/aiKeys';
+import { validateAiBaseUrl } from '../shared/aiEndpoint';
+import { getAiApiKeys } from '../shared/aiSecrets';
 
 export interface AgentWireMessage { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; tool_call_id?: string; tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[] }
 export interface AgentToolDefinition { name: string; description: string; parameters: Record<string, unknown> }
@@ -14,7 +16,7 @@ export class AgentModels {
     try { if (vscode.lm?.selectChatModels) models = await vscode.lm.selectChatModels(); } catch { /* BYOK remains selectable when IDE discovery is unavailable. */ }
     const result: AgentModel[] = models.map(model => ({ id: 'ide:' + model.id, name: `${model.name} (${model.vendor})`, source: 'ide' }));
     const ai = vscode.workspace.getConfiguration('leek-fund', null).get<any>('aiConfig');
-    if (parseAiKeys(ai?.apiKey).length && ai?.baseUrl?.trim() && ai?.model?.trim()) result.push({ id: 'byok', name: `${ai.model} · 自带 API`, source: 'byok' });
+    if (getAiApiKeys(ai?.apiKey).length && validateAiBaseUrl(ai?.baseUrl).ok && ai?.model?.trim()) result.push({ id: 'byok', name: `${ai.model} · 自带 API`, source: 'byok' });
     return result;
   }
   async resolve(id: string, supplied?: vscode.LanguageModelChat): Promise<AgentModelRunner> {
@@ -26,12 +28,13 @@ export class AgentModels {
     }
     if (id !== 'byok') throw new AgentUserError('请选择可用模型');
     const config = vscode.workspace.getConfiguration('leek-fund', null).get<any>('aiConfig');
-    const keys = parseAiKeys(config?.apiKey);
+    const keys = getAiApiKeys(config?.apiKey);
     if (!keys.length || !config?.baseUrl?.trim() || !config?.model?.trim()) throw new AgentUserError('请先填写现有 AI 配置，再选择自带 API');
-    const url = new URL(config.baseUrl);
-    if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new AgentUserError('模型地址须为 HTTPS 或本机 HTTP');
+    const endpoint = validateAiBaseUrl(config.baseUrl);
+    if (!endpoint.ok) throw new AgentUserError(endpoint.reason);
+    const baseURL = endpoint.baseUrl;
     async function* streamWithKey(apiKey: string, messages: AgentWireMessage[], tools: AgentToolDefinition[], signal: AbortSignal): AsyncGenerator<AgentChunk, void> {
-      const client = new OpenAI({ apiKey, baseURL: config.baseUrl, maxRetries: 0, timeout: 60000 });
+      const client = new OpenAI({ apiKey, baseURL, maxRetries: 0, timeout: 60000 });
       const response = await client.chat.completions.create({ model: config.model, messages: messages as any,
         stream: true, max_tokens: 4000, ...(tools.length ? { tools: tools.map(tool => ({ type: 'function' as const, function: tool })) } : {}) }, { signal });
       const calls = new Map<number, { id: string; name: string; arguments: string }>();

@@ -1,9 +1,13 @@
 import { Webview, workspace, window } from 'vscode';
 import OpenAI from 'openai';
 import { ResearchData } from '../../service/researchData';
-import { parseAiKeys, requestWithAiKeys } from '../../shared/aiKeys';
+import { completeAiChat, resolveAiConnection } from '../../service/aiClient';
+import { validateAiBaseUrl } from '../../shared/aiEndpoint';
+import { getAiApiKeys } from '../../shared/aiSecrets';
+import { saveAiApiKeys } from '../../service/aiSecretStore';
 import { fetchJYGNewsByCode } from '../jiuyangongshe-news';
 import { FlashNewsService } from './flash-news-service';
+import Log from '../../shared/log';
 
 class AiConfigError extends Error {}
 
@@ -42,26 +46,39 @@ export class AiService {
 
   private getAiConfig() {
     const config = workspace.getConfiguration();
-    const aiConfig = config.get('leek-fund.aiConfig') || {
+    const aiConfig: any = config.get('leek-fund.aiConfig') || {
       apiKey: '',
       baseUrl: '',
       model: '',
     };
     this.post({
       command: 'aiConfig',
-      data: { ...aiConfig, aiStockHistoryRange: config.get('leek-fund.aiStockHistoryRange', '3m') }
+      // 密钥保存在 SecretStorage，不回传给 Webview。
+      data: { ...aiConfig, apiKey: '', hasApiKey: getAiApiKeys(aiConfig.apiKey).length > 0, aiStockHistoryRange: config.get('leek-fund.aiStockHistoryRange', '3m') }
     });
   }
 
   private updateAiConfig(data: any) {
+    if (!data || typeof data !== 'object') return;
     const config = workspace.getConfiguration();
     const { aiStockHistoryRange, ...aiConfig } = data;
-    Promise.all([
-      config.update('leek-fund.aiConfig', aiConfig, true),
+    const endpoint = validateAiBaseUrl(aiConfig.baseUrl);
+    if (!endpoint.ok) {
+      this.post({ command: 'saveAiConfigError', data: endpoint.reason });
+      return;
+    }
+    aiConfig.baseUrl = endpoint.baseUrl;
+    const tasks = [
+      // apiKey 为空表示保留现有密钥；只有填写了新密钥才写入 SecretStorage。
+      ...(String(aiConfig.apiKey || '').trim() ? [saveAiApiKeys(aiConfig.apiKey)] : []),
       ...(aiStockHistoryRange === undefined ? [] : [config.update('leek-fund.aiStockHistoryRange', aiStockHistoryRange, true)]),
-    ]).then(() => {
+    ];
+    Promise.all(tasks).then(async () => {
+      const rest = { ...aiConfig };
+      delete rest.apiKey;
+      await config.update('leek-fund.aiConfig', { ...rest, apiKey: '' }, true);
       this.post({ command: 'saveSuccess' });
-    }, () => {
+    }).catch(() => {
       this.post({ command: 'saveAiConfigError', data: 'AI 配置保存失败，请重试' });
     });
   }
@@ -113,7 +130,7 @@ export class AiService {
     } catch (error) {
       if (this.disposed || signal?.aborted) return '';
       if (error instanceof AiConfigError) return 'AI配置不完整,请检查配置';
-      console.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
+      Log.error('AI请求失败', error instanceof OpenAI.APIError ? error.status : undefined);
       return '抱歉，AI服务暂时不可用，请稍后再试';
     }
   }
@@ -121,8 +138,9 @@ export class AiService {
   private async complete(userMessage: string, signal?: AbortSignal): Promise<string> {
     if (this.disposed || signal?.aborted) throw new Error('任务已取消');
     const aiConfig: any = workspace.getConfiguration().get('leek-fund.aiConfig');
-    const keys = parseAiKeys(aiConfig?.apiKey);
-    if (!keys.length || !aiConfig?.baseUrl || !aiConfig?.model) throw new AiConfigError();
+    if (!getAiApiKeys(aiConfig?.apiKey).length || !aiConfig?.baseUrl || !aiConfig?.model) throw new AiConfigError();
+    let connection;
+    try { connection = resolveAiConnection(aiConfig); } catch { throw new AiConfigError(); }
     const controller = new AbortController();
     this.requests.add(controller);
     const abort = () => controller.abort();
@@ -136,13 +154,7 @@ export class AiService {
     };
     controller.signal.addEventListener('abort', cleanup, { once: true });
     try {
-      const completion = await requestWithAiKeys(keys, apiKey => new OpenAI({
-        apiKey,
-        baseURL: aiConfig.baseUrl,
-        maxRetries: 0,
-        timeout: 120000,
-      }).chat.completions.create({
-        model: aiConfig.model,
+      const completion = await completeAiChat(connection, {
         messages: [
           { 
             role: "system", 
@@ -150,9 +162,11 @@ export class AiService {
           },
           { role: "user", content: userMessage }
         ],
-        max_tokens: 4000,
+        maxTokens: 4000,
         temperature: 0.7,
-      }, { signal: controller.signal }), controller.signal);
+        timeoutMs: 120000,
+        signal: controller.signal,
+      });
       controller.signal.throwIfAborted();
       const content = completion.choices[0]?.message?.content;
       if (!content?.trim()) throw new Error('Empty AI response');
@@ -230,12 +244,12 @@ export class AiService {
           }
         }
       } catch (e) {
-        console.error('拼接韭研公社新闻失败:', e);
+        Log.error('拼接韭研公社新闻失败:', e);
       }
     } catch (e) {
       if (this.disposed || signal.aborted) return '';
       tradeDataAppendix = '\n\n历史日线未取得有效内容，不可补造价格、成交量或据此判断趋势。';
-      console.error('获取研究日线失败');
+      Log.error('获取研究日线失败');
     }
     const message = baseMessage + tradeDataAppendix + newsAppendix;
     
@@ -268,7 +282,7 @@ export class AiService {
       }
       return lines.join('\n');
     } catch (e) {
-      console.error('fetchTodayAllNewsText error:', e);
+      Log.error('fetchTodayAllNewsText error:', e);
       return '';
     }
   }

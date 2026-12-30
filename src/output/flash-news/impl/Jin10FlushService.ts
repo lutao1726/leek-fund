@@ -11,6 +11,7 @@ import {
 } from '../../../service/jin10Feed';
 import FlashNewsDaemon from '../FlashNewsDaemon';
 import NewsFlushServiceAbstractClass from '../NewsFlushServiceAbstractClass';
+import Log from '../../../shared/log';
 
 /**
  * 金十快讯服务：轮询金十官网公开快讯接口（无需账号/Token）。
@@ -45,7 +46,7 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
       if (this.isDone || request.signal.aborted) return;
       this.failures = Math.min(this.failures + 1, 4);
       nextDelay = Math.min(JIN10_POLL_INTERVAL_MS * 2 ** this.failures, JIN10_MAX_BACKOFF_MS);
-      console.warn('金十快讯拉取失败:', err instanceof Error ? err.message : err);
+    Log.warn('金十快讯拉取失败', err instanceof Error ? err.message : err);
     } finally {
       if (this.request === request) this.request = undefined;
       if (!this.isDone) this.pollingTimer = setTimeout(() => { void this.polling(); }, nextDelay);
@@ -119,7 +120,7 @@ export default class Jin10FlushService extends NewsFlushServiceAbstractClass {
 
   destroy() {
     if (this.isDone) return;
-    console.log('销毁 金十 快讯服务');
+    Log.info('销毁 金十 快讯服务');
     this.isDone = true;
     if (this.pollingTimer) clearTimeout(this.pollingTimer);
     this.pollingTimer = undefined;

@@ -2,6 +2,7 @@ import { ViewColumn } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import { getEastMoneyHost } from './proxyService/proxyConfig';
 import { installBossMode } from './bossMode';
+import Log from '../shared/log';
 function stockTrendPic(code: string, name: string, stockCode: string) {
   const panel = ReusedWebviewPanel.create(
     'stockTrendPicWebview',
@@ -92,7 +93,7 @@ timer = setInterval(function () {
   var refreshTime = new Date();
   sstrendImgEl.src =timeK.substr(0,index) +'?v=' + refreshTime.getTime();
   document.querySelector('#refreshtime').innerText='刷新时间：'+formatDateTime(refreshTime);
-  console.log('刷新数据' + code);
+  Log.info('刷新数据' + code);
 }, 20000);
 
 function formatDateTime(date) {

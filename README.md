@@ -60,7 +60,7 @@ Leek box - Monitor the real-time data of stock & future in VSCode, Be the most e
 
 ## Installation
 
-安装插件：[VisualStudio - Marketplace](https://marketplace.visualstudio.com/items?itemName=giscafer.leek-fund)，VSCode 最低版本要求：`^1.44.0`
+安装插件：[VisualStudio - Marketplace](https://marketplace.visualstudio.com/items?itemName=giscafer.leek-fund)，VSCode 最低版本要求：`^1.100.0`（与 `package.json` 的 `engines.vscode` 一致）
 
 ## Introduction
 

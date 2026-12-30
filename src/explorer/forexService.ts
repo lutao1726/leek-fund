@@ -1,4 +1,5 @@
-import Axios from 'axios';
+import { httpGet } from '../shared/httpClient';
+import Log from '../shared/log';
 import { load } from 'cheerio';
 import { ExtensionContext } from 'vscode';
 import { LeekTreeItem } from '../shared/leekTreeItem';
@@ -126,18 +127,18 @@ export class ForexService extends LeekService {
       if (bocForexDataList.length) this.items = bocForexDataList;
       return this.items;
     } catch (err) {
-      console.log(err);
+      Log.error('外汇数据获取失败', err);
       return this.items;
     }
   }
 
   static getHtmlFormBoc(): Promise<any> {
     return new Promise((resolve) => {
-      Axios.get('https://www.boc.cn/sourcedb/whpj/index.html', { timeout: 8000 })
+      httpGet('https://www.boc.cn/sourcedb/whpj/index.html', { provider: 'boc', timeout: 8000 })
         .then((resp) => {
           resolve(resp.data);
         }).catch((err) => {
-          console.error(err);
+          Log.error('中国银行外汇页面获取失败', err);
           resolve('');
         });
     });

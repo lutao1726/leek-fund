@@ -8,7 +8,7 @@ import StockService from '../../explorer/stockService';
 import FlashNewsDaemon from '../../output/flash-news/FlashNewsDaemon';
 import { buildDailySummary, DailySummarySnapshot } from '../../shared/dailySummary';
 import { LeekFundConfig } from '../../shared/leekConfig';
-import { events } from '../../shared/utils';
+import { events } from '../../shared/events';
 import { portfolio } from '../../service/portfolio';
 import { research } from '../../service/research';
 import { researchWatch } from '../../service/researchWatch';
@@ -38,7 +38,8 @@ export class DailySummaryBridge {
     this.stopNews = FlashNewsDaemon.onNews(this.schedule);
     this.stopWatches = researchWatch.subscribe(this.schedule);
     this.stopAuthorFollowups = authorFollowup.subscribe(this.schedule);
-    ['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'].forEach(event => events.on(event, this.schedule));
+    const scheduleEvents = ['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'] as const;
+    scheduleEvents.forEach(event => events.on(event, this.schedule));
     this.disposables.push(panel.webview.onDidReceiveMessage(message => { void this.receive(message); }),
       panel.onDidChangeViewState(() => this.visibility()), panel.onDidDispose(() => this.dispose()));
   }
@@ -223,7 +224,7 @@ export class DailySummaryBridge {
     if (this.disposed) return;
     this.disposed = true;
     this.visibility();
-    ['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'].forEach(event => events.off(event, this.schedule));
+    (['stockListUpdate', 'portfolioChanged', 'onDidChangeConfiguration'] as const).forEach(event => events.off(event, this.schedule));
     this.stopResearch(); this.stopNews(); this.stopWatches(); this.stopAuthorFollowups();
     this.disposables.splice(0).forEach(item => item.dispose());
   }

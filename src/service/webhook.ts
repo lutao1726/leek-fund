@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpPost } from '../shared/httpClient';
 import { ExtensionContext, window } from 'vscode';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { buildWebhook, validateWebhook, WebhookProvider, WebhookTarget, webhookSucceeded } from '../shared/webhook';
@@ -45,9 +45,10 @@ export class WebhookService {
     }
   }
 
-  private async send(target: WebhookTarget, text: string, cancelToken?: import('axios').CancelToken) {
+  private async send(target: WebhookTarget, text: string, signal?: AbortSignal) {
     const request = buildWebhook(target, text);
-    const result = await axios.post(request.url, request.body, { timeout: 8000, maxRedirects: 0, cancelToken });
+    // 预警推送不可重放：关闭自动重试，禁止重定向（避免地址/签名泄漏到其它主机）。
+    const result = await httpPost(request.url, request.body, { provider: 'webhook', retry: false, timeout: 8000, maxRedirects: 0, signal });
     if (!webhookSucceeded(target.provider, result.data)) throw new Error('机器人未确认接收');
   }
 
@@ -69,10 +70,10 @@ export class WebhookService {
           const wait = this.intervalMs - (Date.now() - (this.lastSent.get(provider) || 0));
           if (wait > 0) await new Promise<void>(resolve => { this.delay = { resolve, timer: setTimeout(() => { this.delay = undefined; resolve(); }, wait) }; });
           if (!this.active || generation !== this.generation || !LeekFundConfig.getConfig('leek-fund.webhookEnabled', false)) return;
-          const cancellation = axios.CancelToken.source();
-          this.cancel = () => cancellation.cancel();
+          const cancellation = new AbortController();
+          this.cancel = () => cancellation.abort();
           this.lastSent.set(provider, Date.now());
-          await this.send(JSON.parse(raw), `LeekFund 价格预警\n${text}`, cancellation.token);
+          await this.send(JSON.parse(raw), `LeekFund 价格预警\n${text}`, cancellation.signal);
         } catch {
           // Never include Axios errors here: they contain the URL token and request payload.
           if (this.active && Date.now() - this.failures > 180000) {

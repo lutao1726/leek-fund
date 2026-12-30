@@ -1,6 +1,6 @@
 import { WebviewPanel } from 'vscode';
 import { LeekFundConfig } from '../shared/leekConfig';
-import { events } from '../shared/utils';
+import { events } from '../shared/events';
 
 const installed = new WeakSet<WebviewPanel>();
 // Run page setup in the same scope so the Webview acquires its API only once.

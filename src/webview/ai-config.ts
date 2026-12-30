@@ -1,12 +1,17 @@
 import { ViewColumn, WebviewPanel, workspace, window } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
-import { getTemplateFileContent } from '../shared/utils';
+import { getTemplateFileContent, injectWebviewInlineScript } from '../shared/utils';
+import { saveAiApiKeys } from '../service/aiSecretStore';
+import { getAiApiKeys } from '../shared/aiSecrets';
+import { validateAiBaseUrl } from '../shared/aiEndpoint';
+import Log from '../shared/log';
 
 type AiConfig = {
   apiKey: string;
   baseUrl: string;
   model: string;
   aiStockHistoryRange: string;
+  hasApiKey?: boolean;
 };
 
 export class AiConfigView {
@@ -32,7 +37,8 @@ export class AiConfigView {
     const aiStockHistoryRange = config.get('leek-fund.aiStockHistoryRange', '3m');
     
     return {
-      ...aiConfig,
+      // 密钥保存在 SecretStorage，不回传给 Webview；hasApiKey 供界面提示。
+      ...aiConfig, apiKey: '', hasApiKey: getAiApiKeys(aiConfig.apiKey).length > 0,
       aiStockHistoryRange,
     };
   }
@@ -40,9 +46,16 @@ export class AiConfigView {
   private updateAiConfig(aiConfig: AiConfig) {
     const config = workspace.getConfiguration();
     const { aiStockHistoryRange, ...restConfig } = aiConfig;
-    
+    const endpoint = validateAiBaseUrl(restConfig.baseUrl);
+    if (!endpoint.ok) {
+      window.showErrorMessage(endpoint.reason);
+      if (this.panel) this.panel.webview.postMessage({ command: 'saveAiConfigError', data: endpoint.reason });
+      return;
+    }
     Promise.all([
-      config.update('leek-fund.aiConfig', restConfig, true),
+      // apiKey 为空表示保留现有密钥；填写了新密钥才写入 SecretStorage。
+      ...(String(restConfig.apiKey || '').trim() ? [saveAiApiKeys(restConfig.apiKey)] : []),
+      config.update('leek-fund.aiConfig', { ...restConfig, apiKey: '', baseUrl: endpoint.baseUrl }, true),
       config.update('leek-fund.aiStockHistoryRange', aiStockHistoryRange, true),
     ]).then(
       () => {
@@ -52,7 +65,7 @@ export class AiConfigView {
         }
       },
       (err) => {
-        console.error('AI配置更新失败:', err);
+        Log.error('AI配置更新失败:', err);
         window.showErrorMessage('AI 配置更新失败');
       }
     );
@@ -99,10 +112,7 @@ export class AiConfigView {
     
     const initialRoute = '/data-center/ai-config';
     const html = getTemplateFileContent(['leek-center', 'build', 'index.html'], this.panel.webview);
-    this.panel.webview.html = html.replace(
-      '<head>',
-      `<head><script>window.initialRoute = '${initialRoute}';</script>`
-    );
+    this.panel.webview.html = injectWebviewInlineScript(html, `window.initialRoute = '${initialRoute}';`);
 
     setTimeout(() => {
       if (!this.panel) return;
@@ -110,5 +120,3 @@ export class AiConfigView {
     }, 300);
   }
 }
-
-

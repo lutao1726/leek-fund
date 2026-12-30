@@ -19,8 +19,8 @@ import { registerCommandPaletteEvent, registerViewEvent } from './registerComman
 import { HolidayHelper } from './shared/holidayHelper';
 import { LeekFundConfig } from './shared/leekConfig';
 import Log from './shared/log';
-import { Telemetry } from './shared/telemetry';
-import { events, isStockTime } from './shared/utils';
+import { isStockTime } from './shared/utils';
+import { events } from './shared/events';
 import { ProfitStatusBar } from './statusbar/Profit';
 import { StatusBar } from './statusbar/statusBar';
 import { cacheStocksRemindData } from './webview/leekCenterView';
@@ -44,11 +44,12 @@ import { AgentView } from './webview/agentView';
 import { registerAgentChat } from './service/agentChat';
 import { commands } from 'vscode';
 import { registerXuanGuBaoAuth } from './shared/xgbAuth';
+import { initializeAiSecrets } from './service/aiSecretStore';
+import { createPoller, Poller } from './shared/scheduler';
 
-let loopTimer: NodeJS.Timeout | null = null;
-let pollingStopped = false;
-let binanceLoopTimer: NodeJS.Timeout | null = null;
-let forexLoopTimer: NodeJS.Timeout | null = null;
+let stockPoller: Poller | null = null;
+let binancePoller: Poller | null = null;
+let forexPoller: Poller | null = null;
 let stockTreeView: TreeView<any> | null = null;
 let forexTreeView: TreeView<any> | null = null;
 let binanceTreeView: TreeView<any> | null = null;
@@ -59,6 +60,7 @@ let profitBar: ProfitStatusBar | null = null;
 export async function activate(context: ExtensionContext) {
   globalState.isDevelopment = process.env.NODE_ENV === 'development';
   globalState.context = context;
+  await initializeAiSecrets(context);
   registerXuanGuBaoAuth(context);
   webhook.initialize(context);
   marketData.initialize(context.globalState);
@@ -66,9 +68,6 @@ export async function activate(context: ExtensionContext) {
   context.subscriptions.push(webhook);
   const newsPanel = new NewsPanel();
   context.subscriptions.push(newsPanel, window.registerWebviewViewProvider('leekFundView.flashNews', newsPanel));
-
-  const telemetry = new Telemetry();
-  globalState.telemetry = telemetry;
 
   let intervalTimeConfig = LeekFundConfig.getConfig('leek-fund.interval', 5000);
 
@@ -128,29 +127,15 @@ export async function activate(context: ExtensionContext) {
     treeDataProvider: newsProvider,
   });
 
-  pollingStopped = false;
   const refreshQuotes = () => nodeStockProvider.refresh();
-  let pollingGeneration = 0;
-  const loopCallback = async () => {
-    if (pollingStopped) return;
-    const generation = pollingGeneration;
-    try {
-      if (isStockTime()) await refreshQuotes();
-    } catch (error) { Log.error('Quote polling failed: ' + error); }
-    finally {
-      if (!pollingStopped && generation === pollingGeneration) {
-        const delay = isStockTime() ? Math.max(3000, intervalTimeConfig) : Math.min(60000, Math.max(3000, intervalTimeConfig * 100));
-        loopTimer = setTimeout(loopCallback, delay);
-      }
-    }
-  };
-  const setIntervalTime = () => {
-    pollingGeneration++;
-    if (loopTimer) clearTimeout(loopTimer);
-    loopTimer = setTimeout(loopCallback, Math.max(3000, intervalTimeConfig));
-  };
+  stockPoller = createPoller({
+    intervalMs: Math.max(3000, intervalTimeConfig),
+    run: async () => { if (isStockTime()) await refreshQuotes(); },
+    nextDelay: base => isStockTime() ? base : Math.min(60000, Math.max(3000, intervalTimeConfig * 100)),
+    onError: error => Log.error('Quote polling failed: ' + error),
+  });
   void refreshQuotes().catch(error => Log.error('Initial quote fetch failed: ' + error));
-  setIntervalTime();
+  stockPoller.start();
   const refreshBinance = () => {
     if (binanceTreeView?.visible || binanceService.hasBackgroundDemand()) binanceProvider.refresh();
   };
@@ -158,8 +143,10 @@ export async function activate(context: ExtensionContext) {
   context.subscriptions.push(binanceTreeView.onDidChangeVisibility(({ visible }) => {
     if (visible) binanceProvider.refresh();
   }));
-  binanceLoopTimer = setInterval(refreshBinance, 300000);
-  forexLoopTimer = setInterval(() => { if (forexTreeView?.visible) forexProvider.refresh(); }, 120000);
+  binancePoller = createPoller({ intervalMs: 300000, run: refreshBinance, onError: error => Log.error('Binance polling failed: ' + error) });
+  binancePoller.start();
+  forexPoller = createPoller({ intervalMs: 120000, run: () => { if (forexTreeView?.visible) forexProvider.refresh(); }, onError: error => Log.error('Forex polling failed: ' + error) });
+  forexPoller.start();
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   workspace.onDidChangeConfiguration((e: ConfigurationChangeEvent) => {
@@ -167,7 +154,7 @@ export async function activate(context: ExtensionContext) {
     Log.info('Configuration changed');
     if (e.affectsConfiguration('leek-fund.interval')) {
       intervalTimeConfig = LeekFundConfig.getConfig('leek-fund.interval', 5000);
-      setIntervalTime();
+      stockPoller?.reschedule(Math.max(3000, intervalTimeConfig));
     }
     setGlobalVariable();
     statusBar.refresh();
@@ -195,8 +182,6 @@ export async function activate(context: ExtensionContext) {
   // register command
   registerCommandPaletteEvent(context, statusBar);
 
-  // Telemetry Event
-  telemetry.sendEvent('activate');
 }
 
 function setGlobalVariable() {
@@ -223,21 +208,11 @@ function setGlobalVariable() {
 
 // this method is called when your extension is deactivated
 export async function deactivate() {
-  pollingStopped = true;
   Log.info('deactivate');
   FlashNewsDaemon.KillAllServer();
   profitBar?.destroy();
-  if (loopTimer) {
-    clearInterval(loopTimer);
-    loopTimer = null;
-  }
-  if (binanceLoopTimer) {
-    clearInterval(binanceLoopTimer);
-    binanceLoopTimer = null;
-  }
-  if (forexLoopTimer) {
-    clearInterval(forexLoopTimer);
-    forexLoopTimer = null;
-  }
+  stockPoller?.stop(); stockPoller = null;
+  binancePoller?.stop(); binancePoller = null;
+  forexPoller?.stop(); forexPoller = null;
   await Promise.all([eastMoneyDataServer.dispose(), disposeProxyServer()]);
 }

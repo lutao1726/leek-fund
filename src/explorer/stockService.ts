@@ -6,7 +6,8 @@ import { LeekFundConfig } from '../shared/leekConfig';
 import { LeekTreeItem } from '../shared/leekTreeItem';
 import { executeStocksRemind } from '../shared/remindNotification';
 import { HeldData } from '../shared/typed';
-import { calcFixedPriceNumber, events, formatNumber, randHeader, sortData } from '../shared/utils';
+import { calcFixedPriceNumber, formatNumber, randHeader, sortData } from '../shared/utils';
+import { events } from '../shared/events';
 import { getXueQiuToken } from '../shared/xueqiu-helper';
 import { LeekService } from './leekService';
 import moment = require('moment');
@@ -15,6 +16,15 @@ import Log from '../shared/log';
 import { getTencentHKStockData, searchStockList } from '../shared/tencentStock';
 import { binanceCode } from '../shared/binance';
 import { readPositions } from '../shared/portfolio';
+import { IndustryCache, refreshIndustryCache } from './industry';
+import { isMainlandStockCode, mergeWatchAndHoldingCodes, normalizeFuturesCode, sanitizeStockCodes, splitHKStockCodes } from './stockCodes';
+import { usMarketSessions } from './marketSession';
+import { buildStockSuggestItems, isFutureQuery, parseFutureSuggest } from './suggest';
+import { parseDomesticFutures, parseOverseasFutures } from './futuresQuote';
+import { parseGbIndexRow, parseMainlandRow, parseUsRow } from './sinaQuote';
+import { formatHkQuote } from './hkQuote';
+import { computeQuoteChange } from './quoteChange';
+import { LatestRequestQueue } from './requestQueue';
 
 export default class StockService extends LeekService {
   public stockList: Array<LeekTreeItem> = [];
@@ -22,12 +32,8 @@ export default class StockService extends LeekService {
   private nextFallback = 0;
   private context: ExtensionContext;
   private token: string = '';
-  private industryMap: { [key: string]: string } = {};
-  private industryExpires: Record<string, number> = {};
-  private requestQueue: Promise<unknown> = Promise.resolve();
-  private pendingRequests = new Map<string, Promise<Array<LeekTreeItem>>>();
-  private requestVersion = 0;
-  private lastRequestKey = '';
+  private industry = new IndustryCache();
+  private requests = new LatestRequestQueue<Array<LeekTreeItem>>();
   constructor(context: ExtensionContext) {
     super();
     this.context = context;
@@ -54,57 +60,36 @@ export default class StockService extends LeekService {
     const requestCodes = [...(codes || [])];
     const holdings = readPositions(globalState.stockPrice).map(position => position.code);
     const key = JSON.stringify([requestCodes, holdings, order]);
-    const existing = this.pendingRequests.get(key);
-    if (existing && key === this.lastRequestKey) return existing;
-    this.lastRequestKey = key;
-    const version = ++this.requestVersion;
-    const request = this.requestQueue.catch(() => {}).then(() => this.fetchData(requestCodes, order, version));
-    this.requestQueue = request;
-    this.pendingRequests.set(key, request);
-    request.finally(() => { if (this.pendingRequests.get(key) === request) this.pendingRequests.delete(key); }).catch(() => {});
-    return request;
+    // 串行队列、请求合并与版本丢弃见 requestQueue.ts。
+    return this.requests.submit(key, version => this.fetchData(requestCodes, order, version));
   }
 
   private async fetchData(codes: Array<string>, order: number, version: number): Promise<Array<LeekTreeItem>> {
     // Skip superseded queued work before it can issue HTTP requests.
-    if (version !== this.requestVersion) return this.stockList;
+    if (!this.requests.isCurrent(version)) return this.stockList;
     // Holdings keep receiving quotes even when removed from the watchlist.
-    codes = Array.from(new Set([...(codes || []), ...readPositions(globalState.stockPrice).map(position => position.code)])).filter(code => !binanceCode.test(code));
+    codes = mergeWatchAndHoldingCodes(codes, readPositions(globalState.stockPrice).map(position => position.code), code => binanceCode.test(code));
     // Log.info('fetching stock data…');
     if ((codes && codes.length === 0) || !codes) {
-      if (version !== this.requestVersion) return this.stockList;
+      if (!this.requests.isCurrent(version)) return this.stockList;
       this.stockList = [];
       events.emit('updateBar:stock-profit-refresh', this);
       events.emit('stockListUpdate', []);
       return [];
     }
     // 过滤非法字符（如中文），修复置顶行业分组导致的 Bug
-    const validCodes = codes.filter((code) => !/[^\x00-\x7F]/.test(code));
+    const { valid: validCodes } = sanitizeStockCodes(codes);
     if (validCodes.length !== codes.length) {
       LeekFundConfig.setConfig('leek-fund.stocks', validCodes);
       codes = validCodes;
     }
     // 兼容2.1-2.5版本中以大写开头及cnf_开头的期货代码
-    const transFuture = (code: string) => {
-      if (/^[A-Z]+/.test(code)) {
-        return code.replace(/^[A-Z]+/, (it: string) => `nf_${it}`);
-      } else if (/cnf_/.test(code)) {
-        return code.replace('cnf_', 'nf_');
-      }
-      return code;
-    };
-
-    let stockCodes = codes.map(transFuture);
+    let stockCodes = codes.map(normalizeFuturesCode);
     void this.updateIndustry(stockCodes);
-    const hkCodes: Array<string> = []; // 港股单独请求腾讯港股数据源
-    stockCodes = stockCodes.filter((code) => {
-      if (code.startsWith('hk')) {
-        hkCodes.push('hk' + code.substring(2).toUpperCase()); // 指数去掉'hk'并转为大写，适配腾讯港股接口
-        return false;
-      } else {
-        return true;
-      }
-    });
+    // 港股单独请求腾讯港股数据源
+    const routed = splitHKStockCodes(stockCodes);
+    stockCodes = routed.mainland;
+    const hkCodes: Array<string> = routed.hk;
 
     let stockList: Array<LeekTreeItem> = [];
     globalState.noDataStockCount = 0; // 重置无数据股票计数
@@ -112,8 +97,8 @@ export default class StockService extends LeekService {
       this.getStockData(stockCodes),
       this.getHKStockData(hkCodes),
     ]);
-    if (result[0].status === 'rejected' && this.fallback && version === this.requestVersion && Date.now() >= this.nextFallback) {
-      const mainland = stockCodes.filter(code => /^(sh|sz|bj)\d{6}$/.test(code));
+    if (result[0].status === 'rejected' && this.fallback && this.requests.isCurrent(version) && Date.now() >= this.nextFallback) {
+      const mainland = stockCodes.filter(code => isMainlandStockCode(code));
       if (mainland.length) {
         this.nextFallback = Date.now() + 30000;
         const alternate = await this.fallback(mainland).catch((): LeekTreeItem[] => []);
@@ -130,7 +115,7 @@ export default class StockService extends LeekService {
         stockList = stockList.concat(this.stockList.filter(item => sourceCodes.has(item.info.code.toLowerCase())));
       }
     });
-    if (version !== this.requestVersion) return this.stockList;
+    if (!this.requests.isCurrent(version)) return this.stockList;
 
     const res = sortData(stockList, order);
     executeStocksRemind(res, this.stockList);
@@ -196,23 +181,8 @@ export default class StockService extends LeekService {
           };
         } = globalState.stockPrice;
 
-        const estTime = momentTz().tz('America/New_York');
-        // 判断美东时间的时间是否在4:00AM到9:30AM之间
-        const isUsrPreMarket = estTime.isBetween(
-          estTime.clone().set({ hour: 4, minute: 0, second: 0, millisecond: 0 }),
-          estTime.clone().set({ hour: 9, minute: 30, second: 0, millisecond: 0 })
-        );
-        // 判断美东时间的时间是否在9:30AM到4:00PM之间
-        const isUsrMainMarket = estTime.isBetween(
-          estTime.clone().set({ hour: 9, minute: 30, second: 0, millisecond: 0 }),
-          estTime.clone().set({ hour: 16, minute: 0, second: 0, millisecond: 0 })
-        );
-        // 判断美东时间的时间是否在4:00PM到8:00PM之间
-        const isUsrAfterMarket = estTime.isBetween(
-          estTime.clone().set({ hour: 16, minute: 0, second: 0, millisecond: 0 }),
-          estTime.clone().set({ hour: 20, minute: 0, second: 0, millisecond: 0 })
-        );
-
+    const estTime = momentTz().tz('America/New_York');
+    const { pre: isUsrPreMarket, main: isUsrMainMarket, after: isUsrAfterMarket } = usMarketSessions(estTime);
         for (let i = 0; i < splitData.length - 1; i++) {
           let code = splitData[i].split('="')[0].split('var hq_str_')[1];
           if (code.includes('$')) {
@@ -225,20 +195,9 @@ export default class StockService extends LeekService {
           let fixedNumber = 2;
           if (params.length > 1) {
             if (/^(sh|sz|bj)/.test(code)) {
-              // A股
-              let open = params[1];
-              let yestclose = params[2];
-              let price = params[3];
-              if (Number(price) === 0) {
-                const buy1 = params[6];
-                if (Number(buy1) !== 0) {
-                  price = buy1;
-                } else {
-                  price = yestclose;
-                }
-              }
-              let high = params[4];
-              let low = params[5];
+              // A股：现价/买一/昨收回退与全零无数据判断见 sinaQuote.ts。
+              const mainlandQuote = parseMainlandRow(code, params);
+              const { open, yestclose, price, high, low } = mainlandQuote;
               fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
               const profitData = stockPrice[code] || {};
               const heldData: HeldData = {};
@@ -250,12 +209,7 @@ export default class StockService extends LeekService {
                 heldData.isSellOut = profitData.isSellOut;
               }
 
-              if (
-                Number(price) === 0 &&
-                Number(high) === 0 &&
-                Number(low) === 0 &&
-                Number(yestclose) === 0
-              ) {
+              if (mainlandQuote.nodata) {
                 noDataStockCount += 1;
                 const stockItemTemp = {
                   code: code,
@@ -269,26 +223,26 @@ export default class StockService extends LeekService {
                 const treeItem = new LeekTreeItem(stockItemTemp, this.context);
                 stockList.push(treeItem);
               } else {
-                let name = params[0];
-                if (this.industryMap[code]) {
+                let name = mainlandQuote.name;
+                if (this.industry.get(code)) {
                   if (showStockIndustry) {
-                    name += `-${this.industryMap[code]}`;
+                    name += `-${this.industry.get(code)}`;
                   }
                 }
                 stockItem = {
                   code,
                   // name: params[0],
                   name,
-                  open: formatNumber(open, fixedNumber, false),
-                  yestclose: formatNumber(yestclose, fixedNumber, false),
-                  price: formatNumber(price, fixedNumber, false),
-                  low: formatNumber(low, fixedNumber, false),
-                  high: formatNumber(high, fixedNumber, false),
-                  volume: formatNumber(params[8], 2),
-                  amount: formatNumber(params[9], 2),
-                  time: `${params[30]} ${params[31]}`,
+                  open: formatNumber(Number(open), fixedNumber, false),
+                  yestclose: formatNumber(Number(yestclose), fixedNumber, false),
+                  price: formatNumber(Number(price), fixedNumber, false),
+                  low: formatNumber(Number(low), fixedNumber, false),
+                  high: formatNumber(Number(high), fixedNumber, false),
+                  volume: formatNumber(Number(mainlandQuote.volume), 2),
+                  amount: formatNumber(Number(mainlandQuote.amount), 2),
+                  time: mainlandQuote.time,
                   percent: '',
-                  industry: this.industryMap[code] || '其他',
+                  industry: this.industry.get(code) || '其他',
                   contextValue: 'aStock',
                 ...heldData,
                 };
@@ -296,21 +250,18 @@ export default class StockService extends LeekService {
               }
             } else if (/^gb_/.test(code)) {
               symbol = code.substr(3);
-              let open = params[5];
-              let yestclose = params[26];
-              let price = params[1];
-              let high = params[6];
-              let low = params[7];
+              // 美股指数字段布局见 sinaQuote.ts。
+              const { name, open, yestclose, price, high, low, volume } = parseGbIndexRow(params);
               fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
               stockItem = {
                 code,
-                name: params[0],
-                open: formatNumber(open, fixedNumber, false),
-                yestclose: formatNumber(yestclose, fixedNumber, false),
-                price: formatNumber(price, fixedNumber, false),
-                low: formatNumber(low, fixedNumber, false),
-                high: formatNumber(high, fixedNumber, false),
-                volume: formatNumber(params[10], 2),
+                name,
+                open: formatNumber(Number(open), fixedNumber, false),
+                yestclose: formatNumber(Number(yestclose), fixedNumber, false),
+                price: formatNumber(Number(price), fixedNumber, false),
+                low: formatNumber(Number(low), fixedNumber, false),
+                high: formatNumber(Number(high), fixedNumber, false),
+                volume: formatNumber(Number(volume), 2),
                 amount: '接口无数据',
                 percent: '',
               };
@@ -331,41 +282,9 @@ export default class StockService extends LeekService {
               // 388870,1,2025,37901854538.6275,198.4000,196.5900,76916423.7300,197.1100,198.6900";
 
               symbol = code.substr(4);
-              let open = params[5];
-              let yestclose = params[26];
-              let price = params[1];
-              let afterPrice: any = '';
-              let afterPercent = '';
-              if (isUsrMainMarket) {
-                price = params[1]; // 盘中价格
-                yestclose = params[26]; // 昨收盘
-              } else if (isUsrPreMarket) {
-                // 兼容纳指等无盘前价格的情况
-                if (Number(params[21]) !== 0) {
-                  price = params[21]; // 盘前价格
-                }
-                // 兼容纳指等无盘前价格的情况
-                if (Number(params[35]) !== 0) {
-                  yestclose = params[35]; // 新一天盘前时昨日收盘价
-                }
-              } else if (isUsrAfterMarket) {
-                // 兼容纳指等无盘后价格的情况
-                if (Number(params[21]) !== 0) {
-                  price = params[21]; // 盘后价格
-                }
-                // 兼容纳指等无盘后价格的情况
-                if (Number(params[1]) !== 0) {
-                  yestclose = params[1]; // 盘后的收盘价为盘中价
-                }
-              } else {
-                // 夜盘时间取盘后价格
-                if (Number(params[21]) !== 0) {
-                  afterPrice = params[21]; // 盘后价格
-                  afterPercent = params[22]; // 盘后涨跌幅
-                }
-              }
-              let high = params[6];
-              let low = params[7];
+              // 盘前/盘中/盘后/夜盘取值规则见 sinaQuote.ts。
+              const usQuote = parseUsRow(code, params, { pre: isUsrPreMarket, main: isUsrMainMarket, after: isUsrAfterMarket });
+              const { open, yestclose, price, high, low, afterPrice, afterPercent } = usQuote;
               fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
               const profitData = stockPrice[code] || {};
               const heldData: HeldData = {};
@@ -376,17 +295,17 @@ export default class StockService extends LeekService {
               }
               stockItem = {
                 code,
-                name: params[0],
-                open: formatNumber(open, fixedNumber, false),
-                yestclose: formatNumber(yestclose, fixedNumber, false),
-                price: formatNumber(price, fixedNumber, false),
-                low: formatNumber(low, fixedNumber, false),
-                high: formatNumber(high, fixedNumber, false),
-                volume: formatNumber(params[10], 2),
+                name: usQuote.name,
+                open: formatNumber(Number(open), fixedNumber, false),
+                yestclose: formatNumber(Number(yestclose), fixedNumber, false),
+                price: formatNumber(Number(price), fixedNumber, false),
+                low: formatNumber(Number(low), fixedNumber, false),
+                high: formatNumber(Number(high), fixedNumber, false),
+                volume: formatNumber(Number(usQuote.volume), 2),
                 amount: '接口无数据',
-                time: params[3],
+                time: usQuote.time,
                 percent: '',
-                afterPrice: afterPrice ? formatNumber(afterPrice, fixedNumber, false) : '',
+                afterPrice: afterPrice ? formatNumber(Number(afterPrice), fixedNumber, false) : '',
                 afterPercent: afterPercent,
                 ...heldData,
                 contextValue: 'usStock',
@@ -408,115 +327,39 @@ export default class StockService extends LeekService {
               连, // params[8 + 7] 交易所名称 ["连","沪", "郑"]
               PVC,2021-11-26,1,9243.000,8611.000,9243.000,8251.000,9435.000,8108.000,13380.000,8108.000,445.541";
               */
-              let name = params[0];
-              let open = params[2];
-              let high = params[3];
-              let low = params[4];
-              // let yestclose = params[5]; // 昨收盘。但是这个字段不返回数据。
-              let price = params[8];
-              let yestCallPrice = params[8 + 2]; // 结算价
-              /*
-                由于期货默认采用结算价计算涨跌幅。本项目的涨跌幅使用【昨收盘】进行计算，
-                新浪接口对于商品期货的 昨收盘返回 0.0，导致无法计算【昨收盘涨跌幅】，只能计算【结算涨跌幅】。
-                使用期货的结算价对应 股票通用的 【昨收盘 yestclose】字段以方便计算涨跌幅的显示。
-              */
-              let yestclose = params[8 + 2];
-              let volume = params[8 + 6]; // 成交量
-              //股指期货
-              const stockIndexFuture =
-                /nf_IC/.test(code) || // 中证500
-                /nf_IF/.test(code) || // 沪深300
-                /nf_IH/.test(code) || // 上证50
-                /nf_IM/.test(code) || // 中证 1000
-                /nf_TF/.test(code) || // 五债
-                /nf_TS/.test(code) || // 二债
-                /nf_T\d+/.test(code) || // 十债
-                /nf_TL/.test(code); // 三十年国债
-              if (stockIndexFuture) {
-                // 0 开盘       1 最高      2  最低     3 收盘
-                // ['5372.000', '5585.000', '5343.000', '5581.600',
-                // 4 成交量                 6 持仓量
-                // '47855', '261716510.000', '124729.000', '5581.600',
-                // '0.000', '5849.800', '4786.200', '0.000', '0.000',
-                //  13 昨收盘   14 昨天结算
-                // '5342.800', '5318.000', '126776.000', '5581.600',
-                // '4', '0.000', '0', '0.000', '0', '0.000', '0', '0.000', '0', '5582.000', '2', '0.000', '0', '0.000', '0', '0.000', '0', '0.000', '0', '2022-04-29', '15:00:00', '300', '0', '', '', '', '', '', '', '', '',
-                // 48        49  名称
-                // '5468.948', '中证500指数期货2206"']
-
-                name = params[49].slice(0, -1); // 最后一位去掉 "
-                open = params[0];
-                high = params[1];
-                low = params[2];
-                price = params[3];
-                volume = params[4];
-                yestclose = params[13];
-                yestCallPrice = params[14];
-              }
+              // 字段取值与股指/商品期货差异见 futuresQuote.ts（含"昨结算充当昨收"的口径说明）。
+              const { name, open, high, low, price, yestclose, yestcallprice: yestCallPrice, volume } = parseDomesticFutures(code, params);
               fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
               stockItem = {
                 code: code,
                 name: name,
-                open: formatNumber(open, fixedNumber, false),
-                yestclose: formatNumber(yestclose, fixedNumber, false),
-                yestcallprice: formatNumber(yestCallPrice, fixedNumber, false),
-                price: formatNumber(price, fixedNumber, false),
-                low: formatNumber(low, fixedNumber, false),
-                high: formatNumber(high, fixedNumber, false),
-                volume: formatNumber(volume, 2),
+                open: formatNumber(Number(open), fixedNumber, false),
+                yestclose: formatNumber(Number(yestclose), fixedNumber, false),
+                yestcallprice: formatNumber(Number(yestCallPrice), fixedNumber, false),
+                price: formatNumber(Number(price), fixedNumber, false),
+                low: formatNumber(Number(low), fixedNumber, false),
+                high: formatNumber(Number(high), fixedNumber, false),
+                volume: formatNumber(Number(volume), 2),
                 amount: '接口无数据',
                 percent: '',
               };
               type = 'nf_';
               cnfStockCount += 1;
             } else if (/hf_/.test(code)) {
-              // 海外期货格式
-              // 0 当前价格
-              // ['105.306', '',
-              //  2  买一价  3 卖一价  4  最高价   5 最低价
-              // '105.270', '105.290', '105.540', '102.950',
-              //  6 时间   7 昨日结算价  8 开盘价  9 持仓量
-              // '15:51:34', '102.410', '103.500', '250168.000',
-              // 10 买 11 卖 12 日期      13 名称  14 成交量
-              // '5', '2', '2022-05-04', 'WTI纽约原油2206', '28346"']
-              // 当前价格
-              let price = params[0];
-              if (Number(price) > Number(params[3]) || Number(price) < Number(params[2])) {
-                // 价格异常时，取买一价
-                // var hq_str_hf_SI="66.149,,66.100,66.115,66.650,63.725,18:26:14,63.323,63.795,0,6,3,2025-12-17,纽约白银,0";
-                price = params[2];
-              }
-              // 名称
-              let name = params[13];
-              if (name.endsWith('"')) {
-                // 适用于取回的数据缺少成交量的情况，去除名称末尾的 "
-                name = name.slice(0, -1);
-              }
-              let time = params[6];
-              let date = params[12];
-              let open = params[8];
-              let high = params[4];
-              let low = params[5];
-              let yestclose = params[7]; // 昨收盘
-              let yestCallPrice = params[7]; // 昨结算
-              let volume = 0;
-              if (params.length >= 15) {
-                // hf_XAU 伦敦金（现货黄金）取回的数据少一个字段
-                // var hq_str_hf_XAU = "4344.36,4325.850,4344.36,4344.71,4379.38,4278.78,17:09:00,4325.85,4328.90,0,0,0,2025-10-17,伦敦金（现货黄金）";
-                volume = params[14].slice(0, -1); // 成交量。slice 去掉最后一位 "
-              }
+              // 海外期货字段布局与缺省容错见 futuresQuote.ts。
+              const { name, open, high, low, price, yestclose, yestcallprice: yestCallPrice, volume, time, date } = parseOverseasFutures(params);
               fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
 
               stockItem = {
                 code: code,
                 name: name,
-                open: formatNumber(open, fixedNumber, false),
-                yestclose: formatNumber(yestclose, fixedNumber, false),
-                yestcallprice: formatNumber(yestCallPrice, fixedNumber, false),
-                price: formatNumber(price, fixedNumber, false),
-                low: formatNumber(low, fixedNumber, false),
-                high: formatNumber(high, fixedNumber, false),
-                volume: formatNumber(volume, 2),
+                open: formatNumber(Number(open), fixedNumber, false),
+                yestclose: formatNumber(Number(yestclose), fixedNumber, false),
+                yestcallprice: formatNumber(Number(yestCallPrice), fixedNumber, false),
+                price: formatNumber(Number(price), fixedNumber, false),
+                low: formatNumber(Number(low), fixedNumber, false),
+                high: formatNumber(Number(high), fixedNumber, false),
+                volume: formatNumber(Number(volume), 2),
                 amount: '接口无数据',
                 time: `${date} ${time}`,
                 percent: '',
@@ -525,28 +368,14 @@ export default class StockService extends LeekService {
               hfStockCount += 1;
             }
             if (stockItem) {
-              const { yestclose, open } = stockItem;
-              let { price } = stockItem;
-              /*  if (open === price && price === '0.00') {
-              stockItem.isStop = true;
-            } */
-
-              // 竞价阶段部分开盘和价格为0.00导致显示 -100%
-              try {
-                if (Number(open) <= 0 && Number(price) <= 0) {
-                  price = yestclose;
-                }
-              } catch (err) {
-                console.error(err);
-              }
               stockItem.showLabel = this.showLabel;
               stockItem.isStock = true;
               stockItem.type = type;
               stockItem.symbol = symbol;
-              stockItem.updown = formatNumber(+price - +yestclose, fixedNumber, false);
-              stockItem.percent =
-                (stockItem.updown >= 0 ? '+' : '-') +
-                formatNumber((Math.abs(stockItem.updown) / +yestclose) * 100, 2, false);
+              // 竞价回退与涨跌计算见 quoteChange.ts。
+              const change = computeQuoteChange(stockItem, fixedNumber, { formatNumber });
+              stockItem.updown = change.updown;
+              stockItem.percent = change.percent;
 
               const treeItem = new LeekTreeItem(stockItem, this.context);
               stockList.push(treeItem);
@@ -569,15 +398,11 @@ export default class StockService extends LeekService {
         }
       }
     } catch (err) {
-      console.info(url);
-      console.error(err);
+      Log.info(url);
+      Log.error(err);
       if (globalState.showStockErrorInfo) {
         window.showErrorMessage(`fail: Stock error ` + url);
         globalState.showStockErrorInfo = false;
-        globalState.telemetry.sendEvent('error: stockService', {
-          url,
-          error: err,
-        });
       }
       throw err;
     }
@@ -592,62 +417,11 @@ export default class StockService extends LeekService {
   async updateIndustry(codes: string[]) {
     // 过滤 A 股
     const aStockCodes = codes.filter((code) => /^(sh|sz|bj)/.test(code));
-    if (aStockCodes.length === 0) {
-      return;
-    }
-    // 找出未缓存的
-    const now = Date.now();
-    const missingCodes = aStockCodes.filter((code) => (this.industryExpires[code] || 0) <= now);
-    if (missingCodes.length === 0) {
-      return;
-    }
-    // 构造 secids
-    const secids = missingCodes
-      .map((code) => {
-        if (code.startsWith('sh')) {
-          return '1.' + code.substring(2);
-        }
-        if (code.startsWith('sz')) {
-          return '0.' + code.substring(2);
-        }
-        if (code.startsWith('bj')) {
-          return '0.' + code.substring(2);
-        }
-        return '';
-      })
-      .filter((s) => s)
-      .join(',');
-
-    // 先占位，避免重复请求
-    missingCodes.forEach((code) => {
-      this.industryExpires[code] = Number.MAX_SAFE_INTEGER;
-    });
-
-    try {
-      const url = `http://push2.eastmoney.com/api/qt/ulist.np/get?secids=${secids}&fields=f12,f100`;
-      const resp = await Axios.get(url, { timeout: 8000 });
-      missingCodes.forEach(code => { this.industryExpires[code] = Date.now() + 5 * 60 * 1000; });
-      if (resp.data && resp.data.data && resp.data.data.diff) {
-        resp.data.data.diff.forEach((item: any) => {
-          const code = item.f12;
-          const industry = item.f100;
-          if (industry) {
-            // 找到原始 code
-            const originalCode = missingCodes.find((c) => c.endsWith(code));
-            if (originalCode) {
-              this.industryMap[originalCode] = industry;
-              this.industryExpires[originalCode] = Date.now() + 24 * 60 * 60 * 1000;
-            }
-          }
-        });
-      }
-    } catch (err) {
-      // 失败则清除占位，允许重试
-      missingCodes.forEach((code) => {
-        this.industryExpires[code] = Date.now() + 60 * 1000;
-      });
-      console.error('fetch industry failed', err);
-    }
+    if (aStockCodes.length === 0) return;
+    const missingCodes = this.industry.missing(aStockCodes);
+    if (missingCodes.length === 0) return;
+    // 失败后 60 秒再允许重试；成功路径的过期时间由 IndustryCache 维护。
+    await refreshIndustryCache(this.industry, missingCodes, async (url) => (await Axios.get(url, { timeout: 8000 })).data, Date.now() + 60 * 1000);
   }
   async getHKStockData(codes: Array<string>): Promise<Array<LeekTreeItem>> {
     if ((codes && codes.length === 0) || !codes) {
@@ -689,8 +463,7 @@ export default class StockService extends LeekService {
             stockList.push(treeItem);
             return;
           }
-          const { open, yestclose, price, high, low, volume, amount, time, code } = item;
-          const fixedNumber = calcFixedPriceNumber(open, yestclose, price, high, low);
+          const { code } = item;
           const profitData = stockPrice[code] || {};
           const heldData: HeldData = {};
           if (profitData.amount) {
@@ -700,34 +473,20 @@ export default class StockService extends LeekService {
           }
           const stockItem: any = {
             ...item,
-            open: formatNumber(open, fixedNumber, false),
-            yestclose: formatNumber(yestclose, fixedNumber, false),
-            price: formatNumber(price, fixedNumber, false),
-            low: formatNumber(low, fixedNumber, false),
-            high: formatNumber(high, fixedNumber, false),
-            volume: formatNumber(volume || 0, 2),
-            amount: formatNumber(amount || 0, 2),
-            percent: '',
-            time: `${moment(time).format('YYYY-MM-DD HH:mm:ss')}`,
+            // 字段格式化与涨跌计算规则见 hkQuote.ts（注入格式化函数，保持纯函数）。
+            ...formatHkQuote(item, {
+              fixed: calcFixedPriceNumber,
+              formatNumber,
+              formatTime: t => `${moment(t).format('YYYY-MM-DD HH:mm:ss')}`,
+            }),
             ...heldData,
             contextValue: 'hkStock',
           };
           hkStockCount += 1;
           if (stockItem) {
-            const { yestclose, open } = stockItem;
-            let { price } = stockItem;
-            // 竞价阶段部分开盘和价格为0.00导致显示 -100%
-            if (Number(open) <= 0 && Number(price) <= 0) {
-              price = yestclose;
-            }
             stockItem.showLabel = this.showLabel;
             stockItem.isStock = true;
             stockItem.type = 'hk';
-            stockItem.symbol = stockItem.code.replace('hk', '');
-            stockItem.updown = formatNumber(+price - +yestclose, fixedNumber, false);
-            stockItem.percent =
-              (stockItem.updown >= 0 ? '+' : '-') +
-              formatNumber((Math.abs(stockItem.updown) / +yestclose) * 100, 2, false);
 
             const treeItem = new LeekTreeItem(stockItem, this.context);
             stockList.push(treeItem);
@@ -735,15 +494,11 @@ export default class StockService extends LeekService {
         });
       }
     } catch (err) {
-      console.info(codes);
-      console.error(err);
+      Log.info(codes);
+      Log.error(err);
       if (globalState.showStockErrorInfo) {
         window.showErrorMessage(`fail: HK Stock error ` + codes);
         globalState.showStockErrorInfo = false;
-        globalState.telemetry.sendEvent('error: stockService', {
-          codes,
-          error: err,
-        });
       }
       throw err;
     }
@@ -762,11 +517,7 @@ export default class StockService extends LeekService {
     const result: QuickPickItem[] = [];
 
     // 期货大写字母开头
-    const isFuture =
-      /^[A-Z]/.test(searchText.charAt(0)) ||
-      /nf_/.test(searchText) ||
-      /hf_/.test(searchText) ||
-      /fx_/.test(searchText);
+    const isFuture = isFutureQuery(searchText);
     if (isFuture) {
       //期货使用新浪数据源
       const type = '85,86,88';
@@ -785,87 +536,22 @@ export default class StockService extends LeekService {
           ],
           headers: randHeader(),
         });
-        const text = futureResponse.data.slice(18, -2);
-        if (text === '') {
-          return result;
-        }
-        const tempArr = text.split(';');
-        Log.info(tempArr);
-
-        tempArr.forEach((item: string) => {
-          const arr = item.split(',');
-          let code = arr[3];
-          let market = arr[1];
-          code = code.toUpperCase();
-          // 国内交易所
-          if (market === '85' || market === '88') {
-            code = 'nf_' + code;
-          } else if (market === '86') {
-            // 海外交易所
-            code = 'hf_' + code;
-          }
-          // if (code.substr(0, 2) === 'of') {
-          // 修改lof以及etf的前缀，防止被过滤
-          // http://www.csisc.cn/zbscbzw/cpbmjj/201212/f3263ab61f7c4dba8461ebbd9d0c6755.shtml
-          // 在上海证券交易所挂牌的证券投资基金使用50～59开头6位数字编码，在深圳证券交易所挂牌的证券投资基金使用15～19开头6位数字编码。
-          // code = code.replace(/^(of)(5[0-9])/g, 'sh$2').replace(/^(of)(1[5-9])/g, 'sz$2');
-          // }
-
-          // 期货 suggest 请求返回的 code 小写开头改为大写
-
-          // if (code === 'hkhsi' || code === 'hkhscei' || isFuture) {
-          //   code = code.toUpperCase().replace('HK', 'hk');
-          // }
-
-          // 过滤多余的 us. 开头的股干扰
-          // if ((STOCK_TYPE.includes(code.substr(0, 2)) && !code.startsWith('us.')) || isFuture) {
-          result.push({
-            label: `${code} | ${arr[4]}`,
-            description: arr[7] && arr[7].replace(/"/g, ''),
-          });
-          // }
-        });
+        result.push(...parseFutureSuggest(futureResponse.data));
         return result;
       } catch (err) {
         Log.info(futureUrl);
-        console.error(err);
+        Log.error(err);
         return [{ label: '期货查询失败，请重试' }];
       }
     } else {
       // 改为腾讯数据源
       try {
         const stocks = await searchStockList(searchText);
-        stocks.forEach((item: any) => {
-          const { code, name, market } = item;
-          const _code = `${market}${code}`;
-          if (['sz', 'sh', 'bj'].includes(market)) {
-            result.push({
-              label: `${_code} | ${name}`,
-              description: `A股`,
-            });
-          } else if (['hk'].includes(market)) {
-            // 港股个股 || 港股指数
-            result.push({
-              label: `${_code} | ${name}`,
-              description: `港股`,
-            });
-          } else if (['us'].includes(market)) {
-            const codeSplit = _code.split('.');
-            let usCode = codeSplit[0];
-            if (codeSplit.length > 2) {
-              // 有些美股代码会有多个点，如 BRK.B
-              usCode = codeSplit.slice(0, codeSplit.length - 1).join('.');
-            }
-            result.push({
-              label: `${usCode} | ${name}`,
-              description: `美股`,
-            });
-          }
-        });
+        result.push(...buildStockSuggestItems(stocks));
         return result;
       } catch (err) {
         Log.info('searchStockList error: ', searchText);
-        console.error(err);
+        Log.error(err);
         return [{ label: '股票查询失败，请重试' }];
       }
     }

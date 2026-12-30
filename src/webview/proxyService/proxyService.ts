@@ -3,9 +3,11 @@ const http = require('http');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 import { setEastmoneyPort, getEastmoneyPort } from './proxyConfig';
 import { findAvailablePort } from '../../shared/findAvailablePort';
-import axios from 'axios';
+import { isAllowedProxyOrigin } from '../../shared/fetchPolicy';
+import { httpGet } from '../../shared/httpClient';
 import { Server } from 'http';
 import { Socket } from 'net';
+import Log from '../../shared/log';
 let runningServer: Server | undefined;
 let startup: Promise<void> | undefined;
 const sockets = new Set<Socket>();
@@ -27,6 +29,14 @@ export async function disposeProxyServer() {
 }
 
 const cheerio = require('cheerio'); // 或 const { load } = require('cheerio');
+
+/** 只允许 Webview / 本机代理自身来源读取响应；其它网页来源不反射 CORS 头。 */
+function allowedCorsOrigin(req: any): string | undefined {
+  const origin = req?.headers?.origin;
+  if (origin === undefined || origin === '') return '*';
+  if (!isAllowedProxyOrigin(origin)) return undefined;
+  return origin === 'null' ? '*' : String(origin);
+}
 
 // 启动 eastmoney.com 的代理服务器
 async function createProxyServer(
@@ -51,12 +61,17 @@ async function createProxyServer(
         },
         onProxyRes(proxyRes: any, req: any) {
           try {
-            const reqOrigin = (req && req.headers && req.headers.origin) || '*';
-            proxyRes.headers['access-control-allow-origin'] = reqOrigin === 'null' ? '*' : String(reqOrigin);
-            proxyRes.headers['access-control-allow-credentials'] = 'true';
-            proxyRes.headers['access-control-allow-methods'] = 'GET,POST,PUT,DELETE,OPTIONS';
-            proxyRes.headers['access-control-allow-headers'] =
-              (req && req.headers && (req.headers['access-control-request-headers'] as any)) || '*, Authorization, Content-Type, X-Requested-With';
+            const corsOrigin = allowedCorsOrigin(req);
+            if (corsOrigin) {
+              proxyRes.headers['access-control-allow-origin'] = corsOrigin;
+              proxyRes.headers['access-control-allow-credentials'] = 'true';
+              proxyRes.headers['access-control-allow-methods'] = 'GET,POST,PUT,DELETE,OPTIONS';
+              proxyRes.headers['access-control-allow-headers'] =
+                (req && req.headers && (req.headers['access-control-request-headers'] as any)) || '*, Authorization, Content-Type, X-Requested-With';
+            } else {
+              delete proxyRes.headers['access-control-allow-origin'];
+              delete proxyRes.headers['access-control-allow-credentials'];
+            }
 
             delete proxyRes.headers['content-security-policy'];
             delete proxyRes.headers['content-security-policy-report-only'];
@@ -68,10 +83,16 @@ async function createProxyServer(
 
       const server = http.createServer(async (req: any, res: any) => {
         try {
+          // 仅绑定本机回环地址仍可能被任意网页访问（CSRF/本地端口探测）；这里拒绝非 Webview 来源。
+          if (!isAllowedProxyOrigin(req?.headers?.origin)) {
+            res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('Forbidden origin');
+            return;
+          }
           if (req.method === 'OPTIONS') {
-            const origin = (req.headers && req.headers.origin) || '*';
+            const origin = allowedCorsOrigin(req) || '*';
             res.writeHead(204, {
-              'access-control-allow-origin': origin === 'null' ? '*' : String(origin),
+              'access-control-allow-origin': origin,
               'access-control-allow-credentials': 'true',
               'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
               'access-control-allow-headers': (req.headers && (req.headers['access-control-request-headers'] as any)) || '*',
@@ -92,7 +113,7 @@ async function createProxyServer(
           }
           proxy(req, res);
         } catch (e) {
-          console.error('Proxy request error:', e);
+          Log.error('Proxy request error:', e);
           res.writeHead(500, { 'Content-Type': 'text/plain' });
           res.end('Proxy rewrite error');
         }
@@ -102,25 +123,25 @@ async function createProxyServer(
       server.on('connection', (socket: Socket) => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
       // 处理服务器启动错误
       server.on('error', (err: any) => {
-        console.error('Proxy server startup error:', err);
+        Log.error('Proxy server startup error:', err);
         // window.showErrorMessage(`代理服务启动失败: ${err.message}`); // `window` is not defined in Node.js context
         reject(err);
       });
 
-      server.listen(availablePort, () => {
+      server.listen(availablePort, '127.0.0.1', () => {
         const address = server.address();
         const port = typeof address === 'string' ? 0 : address?.port;
 
         if (port) {
           setEastmoneyPort(port); // 设置端口号
-          console.log(`🚀 ~ Proxy server running at http://localhost:${port}`);
+          Log.info(`🚀 ~ Proxy server running at http://localhost:${port}`);
         } else {
-          console.log(`🚀 ~ Proxy server running at http://localhost:${availablePort}`);
+          Log.info(`🚀 ~ Proxy server running at http://localhost:${availablePort}`);
         }
         resolve();
       });
     } catch (error) {
-      console.error('Failed to start proxy server:', error);
+      Log.error('Failed to start proxy server:', error);
       reject(error);
     }
   });
@@ -129,7 +150,10 @@ async function createProxyServer(
 
 async function handleJsRewrite(req: any, res: any, targetBase: string) {
   const url = `${targetBase}${req.url}`;
-  const r = await axios.get(url, {
+  // 代理改写只做一次抓取：失败返回给调用方，不自动重试。
+  const r = await httpGet(url, {
+    provider: 'eastmoney-proxy',
+    retry: false,
     timeout: 15000,
     headers: {
       'user-agent': 'Mozilla/5.0',
@@ -148,7 +172,9 @@ async function handleJsRewrite(req: any, res: any, targetBase: string) {
 
 async function handleZhutiRewrite(req: any, res: any, targetBase: string) {
   const url = `${targetBase}${req.url}`;
-  const r = await axios.get(url, {
+  const r = await httpGet(url, {
+    provider: 'eastmoney-proxy',
+    retry: false,
     timeout: 15000,
     headers: {
       'user-agent': 'Mozilla/5.0',
@@ -369,9 +395,11 @@ async function handleZhutiRewrite(req: any, res: any, targetBase: string) {
   
   const out = $.html();
   // 添加 CORS 头，允许 iframe 嵌入
-  const origin = (req.headers && req.headers.origin) || '*';
-  res.setHeader('access-control-allow-origin', origin === 'null' ? '*' : String(origin));
-  res.setHeader('access-control-allow-credentials', 'true');
+  const origin = allowedCorsOrigin(req);
+  if (origin) {
+    res.setHeader('access-control-allow-origin', origin);
+    res.setHeader('access-control-allow-credentials', 'true');
+  }
   res.setHeader('access-control-allow-methods', 'GET,POST,PUT,DELETE,OPTIONS');
   res.setHeader('access-control-allow-headers', (req.headers && (req.headers['access-control-request-headers'] as any)) || '*');
   // 删除可能阻止 iframe 嵌入的头

@@ -1,5 +1,5 @@
 import { commands, ExtensionContext, WebviewView, WebviewViewProvider } from 'vscode';
-import { getTemplateFileContent } from '../shared/utils';
+import { getTemplateFileContent, injectWebviewInlineScript } from '../shared/utils';
 import { registerAgentBridge } from './leek-center/agent-service';
 
 export class AgentView implements WebviewViewProvider {
@@ -12,9 +12,9 @@ export class AgentView implements WebviewViewProvider {
     registerAgentBridge(view.webview, view);
     view.webview.onDidReceiveMessage(message => { if (message.command === 'getAgent' && this.prompt) { void view.webview.postMessage({ command: 'agentPrompt', data: this.prompt }); this.prompt = undefined; } });
     view.onDidDispose(() => { if (this.view === view) this.view = undefined; });
-    view.webview.html = getTemplateFileContent(['leek-center', 'build', 'index.html'], view.webview)
-      .replace(/<script src="https:[^"]+"><\/script>/g, '')
-      .replace('</head>', '<script>window.initialRoute="/agent";window.leekAgentStandalone=true;</script></head>');
+    const html = getTemplateFileContent(['leek-center', 'build', 'index.html'], view.webview)
+      .replace(/<script\b[^>]*\bsrc="https:[^"]*"[^>]*><\/script>/g, '');
+    view.webview.html = injectWebviewInlineScript(html, 'window.initialRoute="/agent";window.leekAgentStandalone=true;');
   }
   async open(prompt?: string) {
     this.prompt = prompt;

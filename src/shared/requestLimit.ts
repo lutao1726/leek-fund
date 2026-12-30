@@ -64,7 +64,8 @@ export function resilientRead(provider: string) {
           blockedUntil = Math.max(blockedUntil, Date.now() + Math.max(1000, delay));
         }
         if (attempt || (!timeout && !(status >= 500 && status < 600))) {
-          console.warn(provider + ' read failed: ' + (status || (timeout ? 'timeout' : 'transport')));
+        // 仅记录来源与状态，不含 URL/凭据；保持纯模块零依赖，便于被各回归脚本直接加载。
+        console.warn(provider + ' read failed: ' + (status || (timeout ? 'timeout' : 'transport')));
           throw error;
         }
         await new Promise(resolve => setTimeout(resolve, timeout ? 500 : 1000));

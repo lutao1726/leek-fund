@@ -1,4 +1,4 @@
-import axios, { CancelTokenSource } from 'axios';
+import { httpGet } from '../../shared/httpClient';
 import type { Webview } from 'vscode';
 import { getXuanGuBaoIvankaToken } from '../../shared/xgbAuth';
 
@@ -39,7 +39,7 @@ function messages(response: any, limit: number): NewsMessage[] {
 export class FlashNewsService {
   private pending?: Promise<NewsData>;
   private delivery?: Promise<void>;
-  private request?: CancelTokenSource;
+  private request?: AbortController;
   private disposed = false;
 
   constructor(private webview: Webview | null) {}
@@ -47,7 +47,7 @@ export class FlashNewsService {
   fetchNewsData(): Promise<NewsData> {
     if (this.disposed) return Promise.reject(new Error('快讯页面已关闭'));
     if (!this.pending) {
-      const request = axios.CancelToken.source();
+      const request = new AbortController();
       this.request = request;
       this.pending = this.load(request).finally(() => {
         this.pending = undefined;
@@ -57,9 +57,9 @@ export class FlashNewsService {
     return this.pending;
   }
 
-  private async load(request: CancelTokenSource): Promise<NewsData> {
+  private async load(request: AbortController): Promise<NewsData> {
     const ivankaToken = await getXuanGuBaoIvankaToken();
-    request.token.throwIfRequested();
+    if (request.signal.aborted) throw new Error('快讯页面已关闭');
     const headers = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       Accept: 'application/json, text/plain, */*',
@@ -70,13 +70,14 @@ export class FlashNewsService {
     };
     const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
     const start = Date.parse(today + 'T00:00:00+08:00') / 1000;
-    const options = { headers, timeout: 10000, cancelToken: request.token };
+    // 页面快讯双路请求：失败由页面提示重试，httpClient 不自动重试。
+    const options = { provider: 'xuangubao', retry: false, headers, timeout: 10000, signal: request.signal };
     const params = { subj_ids: '9,10,723,35,469', platform: 'pcweb' };
     const results = await Promise.allSettled([
-      axios.get(NEWS_FLASH_URL, { ...options, params: { ...params, limit: 20 } }),
-      axios.get(NEWS_FLASH_URL, { ...options, params: { ...params, limit: 100, start_time: start } }),
+      httpGet(NEWS_FLASH_URL, { ...options, params: { ...params, limit: 20 } }),
+      httpGet(NEWS_FLASH_URL, { ...options, params: { ...params, limit: 100, start_time: start } }),
     ]);
-    request.token.throwIfRequested();
+    if (request.signal.aborted) throw new Error('快讯页面已关闭');
     const data: NewsData = {};
     const errors: string[] = [];
     const [latest, allDay] = results;
@@ -111,6 +112,6 @@ export class FlashNewsService {
     if (this.disposed) return;
     this.disposed = true;
     this.webview = null;
-    this.request?.cancel('快讯页面已关闭');
+    this.request?.abort();
   }
 }

@@ -10,6 +10,7 @@ import { LeekFundConfig } from '../shared/leekConfig';
 import { LeekTreeItem } from '../shared/leekTreeItem';
 import BinanceService from './binanceService';
 import { SortType } from '../shared/typed';
+import Log from '../shared/log';
 
 export class BinanceProvider implements TreeDataProvider<any> {
   private _onDidChangeTreeData: EventEmitter<any> = new EventEmitter<any>();
@@ -46,7 +47,7 @@ export class BinanceProvider implements TreeDataProvider<any> {
       if (this.items === current) this._onDidChangeTreeData.fire(undefined);
     }).catch(() => {
       if (this.items === current) this.items = undefined;
-      console.warn('Binance refresh failed');
+      Log.warn('Binance refresh failed');
     });
   }
 

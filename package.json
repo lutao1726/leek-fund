@@ -748,7 +748,7 @@
         "leek-fund.xueqiuCookie": {
           "type": "string",
           "default": "",
-          "description": "由于防爬虫机制，需要用户设置雪球网站cookie"
+          "description": "由于防爬虫机制，需要用户设置雪球网站cookie。建议通过命令「Leek: 配置雪球 Cookie」保存到编辑器安全存储（SecretStorage）；此设置项仅用于兼容旧版本。"
         },
         "leek-fund.showEarnings": {
           "type": [
@@ -766,6 +766,7 @@
         "leek-fund.stockSort": {
           "type": "number",
           "default": 0,
+          "scope": "application",
           "description": "股票排序：0 手动，1/-1 涨跌幅升/降序，3/-3 成交额升/降序。拖拽后恢复手动顺序。"
         },
         "leek-fund.quietHours": {
@@ -789,6 +790,7 @@
         },
         "leek-fund.labelFormat": {
           "type": "object",
+          "scope": "application",
           "default": {
             "statusBarLabelFormat": "「${name}」${price}  ${icon}（${percent}）",
             "sidebarStockLabelFormat": "${icon|padRight|4}${percent|padRight|11}${price|padRight|15}「${name}」"
@@ -832,15 +834,17 @@
         },
         "leek-fund.aiConfig": {
           "type": "object",
+          "scope": "application",
           "default": {
             "apiKey": "",
             "baseUrl": "",
             "model": ""
           },
-          "description": "AI 助手配置。apiKey 支持用英文逗号分隔多个密钥，请求时随机选用，失败后最多换密钥重试 3 次。"
+          "description": "AI 助手配置。API Key 通过 AI 配置页面保存到编辑器安全存储（SecretStorage），此处的 apiKey 字段仅用于兼容旧版本；Base URL 须为 HTTPS（仅本机 localhost / 127.0.0.1 允许 HTTP）；支持用英文逗号分隔多个密钥，请求时随机选用，失败后最多换密钥重试 3 次。"
         },
         "leek-fund.aiStockHistoryRange": {
           "type": "string",
+          "scope": "application",
           "default": "3m",
           "enum": [
             "1y",
@@ -860,11 +864,13 @@
         },
         "leek-fund.useStockGroups": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "使用自定义股票分组；关闭后按原有市场分类展示，分组数据仍保留。"
         },
         "leek-fund.stockGroups": {
           "type": "object",
+          "scope": "application",
           "default": {
             "version": 1,
             "groups": []
@@ -924,21 +930,25 @@
         },
         "leek-fund.blameEnabled": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "在编辑器行尾和文件顶部展示行情。"
         },
         "leek-fund.blameOnlyHoldings": {
           "type": "boolean",
+          "scope": "application",
           "default": true,
           "description": "Blame 行情仅展示未清仓持仓。"
         },
         "leek-fund.blameAuthor": {
           "type": "string",
+          "scope": "application",
           "default": "You",
           "description": "Blame 行情显示作者名。"
         },
         "leek-fund.blameRotateSeconds": {
           "type": "number",
+          "scope": "application",
           "default": 10,
           "description": "行尾行情轮播间隔（秒）。",
           "minimum": 3,
@@ -946,6 +956,7 @@
         },
         "leek-fund.blameCodeLensCount": {
           "type": "number",
+          "scope": "application",
           "default": 3,
           "description": "文件顶部行情数量（0～10）。",
           "minimum": 0,
@@ -953,6 +964,7 @@
         },
         "leek-fund.webhookEnabled": {
           "type": "boolean",
+          "scope": "application",
           "default": false,
           "description": "将已触发的价格预警发送至配置的群机器人。地址和签名密钥由 SecretStorage 保存。"
         },
@@ -1036,7 +1048,7 @@
     "lint": "eslint src --ext ts --ignore-path .gitignore",
     "lint:fix": "npm run lint -- --fix",
     "test:binance": "node scripts/test-binance.js",
-    "test:ci": "npm run lint && npm run check && npm run test:core && npm run test:summary && npm run test:binance && npm run test:market && npm run test:news && npm run test:research && npm run test:author-review && npm run test:author-consensus && npm run test:stock-information && npm run test:dashboard && npm run test:agent && npm run test:agent-skills && npm run test:ai-lifecycle && npm run test:ui && npm run test:isolated-build",
+    "test:ci": "npm run lint && npm run check && npm run test:helpers && npm run test:core && npm run test:summary && npm run test:binance && npm run test:market && npm run test:news && npm run test:security && npm run test:http-client && npm run test:log && npm run test:scheduler && npm run test:state && npm run test:industry && npm run test:stock-codes && npm run test:market-session && npm run test:suggest && npm run test:futures && npm run test:sina-quote && npm run test:hk-quote && npm run test:quote-change && npm run test:request-queue && npm run test:commands && npm run test:research && npm run test:author-review && npm run test:author-consensus && npm run test:stock-information && npm run test:dashboard && npm run test:agent && npm run test:agent-skills && npm run test:ai-lifecycle && npm run test:ui && npm run test:isolated-build",
     "verify:release": "npm run test:ci && npm run package:isolated",
     "watch": "tsc -watch -p ./",
     "pretest": "yarn run lint && yarn run compile",
@@ -1047,6 +1059,22 @@
     "release": "standard-version",
     "check": "tsc --noEmit -p ./ && tsc --noEmit -p template-packages/leek-center",
     "test:core": "node scripts/test-core.js",
+    "test:security": "node scripts/test-security.js",
+    "test:http-client": "node scripts/test-http-client.js",
+    "test:log": "node scripts/test-log.js",
+    "test:scheduler": "node scripts/test-scheduler.js",
+    "test:state": "node scripts/test-state.js",
+    "test:industry": "node scripts/test-industry.js",
+    "test:commands": "node scripts/test-commands.js",
+    "test:stock-codes": "node scripts/test-stock-codes.js",
+    "test:market-session": "node scripts/test-market-session.js",
+    "test:suggest": "node scripts/test-suggest.js",
+    "test:futures": "node scripts/test-futures.js",
+    "test:sina-quote": "node scripts/test-sina-quote.js",
+    "test:hk-quote": "node scripts/test-hk-quote.js",
+    "test:quote-change": "node scripts/test-quote-change.js",
+    "test:request-queue": "node scripts/test-request-queue.js",
+    "test:helpers": "node scripts/test-helpers.js",
     "test:stock-information": "node scripts/test-stock-information.js",
     "test:market": "node scripts/test-market.js && node scripts/test-stock-trend.js",
     "test:research": "node scripts/test-daily-history.js && node scripts/test-research.js && node scripts/test-research-comparison.js && node scripts/test-research-history.js",
@@ -1081,7 +1109,6 @@
     "@types/mocha": "^7.0.2",
     "@types/node": "^18.0.0",
     "@types/vscode": "1.100.0",
-    "@types/ws": "^7.4.0",
     "@typescript-eslint/eslint-plugin": "^2.30.0",
     "@typescript-eslint/parser": "^2.30.0",
     "@vscode/test-electron": "^2.3.9",
@@ -1096,17 +1123,14 @@
     "vsce": "^2.15.0"
   },
   "dependencies": {
-    "amplitude": "^5.1.4",
-    "axios": "^0.19.2",
+    "axios": "^1.23.0",
     "cheerio": "^1.0.0",
     "http-proxy-middleware": "^3.0.3",
     "iconv-lite": "^0.6.2",
     "lodash": "4.17.21",
     "moment": "^2.29.4",
     "moment-timezone": "^0.6.0",
-    "openai": "^5.16.0",
-    "public-ip": "^4.0.3",
-    "ws": "^7.4.1"
+    "openai": "^5.16.0"
   },
   "extensionKind": [
     "ui",

@@ -3,7 +3,7 @@ import { requestLimit } from '../shared/requestLimit';
 import { createHash } from 'crypto';
 import { ExtensionContext } from 'vscode';
 import type StockService from '../explorer/stockService';
-import { events } from '../shared/utils';
+import { events } from '../shared/events';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { isMainlandStock } from '../shared/stockInformation';
 import { shanghaiDate } from '../shared/limitUp';

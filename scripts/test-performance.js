@@ -10,7 +10,7 @@ function load(file, mocks, timers = {}) {
   }).outputText;
   vm.runInNewContext(js, {
     exports, require: id => { if (!(id in mocks)) throw Error('Unexpected dependency ' + id); return mocks[id]; },
-    console: { log() {}, info() {}, error() {} }, Buffer, setTimeout: () => 0, clearTimeout() {},
+    console: { log() {}, info() {}, error() {} }, Buffer, URL, setTimeout: () => 0, clearTimeout() {},
     setInterval: () => 0, clearInterval() {}, ...timers,
   }, { filename: file });
   return exports;
@@ -24,6 +24,8 @@ async function main() {
     axios: { default: { get: (_url, options) => {
       const gate = defer(); forexRequests.push({ gate, options }); return gate.promise;
     } } },
+    '../shared/httpClient': { httpGet: (_url, options) => { const gate = defer(); forexRequests.push({ gate, options }); return gate.promise; } },
+    '../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
     cheerio: require('cheerio'),
     '../shared/leekTreeItem': { LeekTreeItem: class { constructor(info) { this.info = info; } } },
     '../shared/typed': { TreeItemType: { FOREX: 'forex' } },
@@ -57,14 +59,33 @@ async function main() {
   const industry = defer();
   const axios = { get(url) { requests.push(url); if (url.includes('eastmoney')) return industry.promise; return Promise.resolve({ data: '' }); } };
   const globalState = { stockPrice: {}, telemetry: { sendEvent() {} } };
+  const industryModule = load('src/explorer/industry.ts', { axios: { default: axios }, '../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } } });
+  const stockCodesModule = load('src/explorer/stockCodes.ts', {});
+  const marketSessionModule = load('src/explorer/marketSession.ts', {});
+  const suggestModule = load('src/explorer/suggest.ts', {});
+  const futuresQuoteModule = load('src/explorer/futuresQuote.ts', {});
+  const sinaQuoteModule = load('src/explorer/sinaQuote.ts', {});
+  const hkQuoteModule = load('src/explorer/hkQuote.ts', {});
+  const quoteChangeModule = load('src/explorer/quoteChange.ts', {});
+  const requestQueueModule = load('src/explorer/requestQueue.ts', {});
   const mocks = {
     axios: { default: axios }, 'iconv-lite': { decode: x => x }, vscode: { window: { showErrorMessage() {} } },
     '../globalState': { default: globalState }, '../shared/leekConfig': { LeekFundConfig: { getConfig: () => false, setConfig() {} } },
     '../shared/leekTreeItem': { LeekTreeItem: class {} }, '../shared/remindNotification': { executeStocksRemind() {} },
-    '../shared/utils': { events: { emit() {} }, sortData: x => x, randHeader: () => ({}) },
+    '../shared/utils': { sortData: x => x, randHeader: () => ({}) }, '../shared/events': { events: { emit() {} } },
     '../shared/xueqiu-helper': {}, './leekService': { LeekService: class {} }, moment: require('moment'),
-    'moment-timezone': require('moment-timezone'), '../shared/log': { default: {} }, '../shared/tencentStock': {},
+    'moment-timezone': require('moment-timezone'), '../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } }, '../shared/tencentStock': {},
     '../shared/binance': load('src/shared/binance.ts', {}),
+    './log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
+    './industry': industryModule,
+    './stockCodes': stockCodesModule,
+    './marketSession': marketSessionModule,
+    './suggest': suggestModule,
+    './futuresQuote': futuresQuoteModule,
+    './sinaQuote': sinaQuoteModule,
+    './hkQuote': hkQuoteModule,
+    './quoteChange': quoteChangeModule,
+    './requestQueue': requestQueueModule,
     '../shared/portfolio': { readPositions: () => [] },
   };
   const StockService = load('src/explorer/stockService.ts', mocks).default;
@@ -142,19 +163,16 @@ async function main() {
   let xgbTimerId = 0;
   let xgbToken = defer();
   const XuanGuBao = load('src/output/flash-news/impl/XuanGuBaoFLushServices.ts', {
-    axios: { default: {
-      CancelToken: { source: () => {
-        const token = {};
-        return { token, cancel: () => xgbCancellations.push(token) };
-      } },
-      get: (_url, options) => { const gate = defer(); xgbRequests.push({ gate, options }); return gate.promise; },
-    } },
+    '../../../shared/httpClient': { httpGet: (_url, options) => { const gate = defer(); xgbRequests.push({ gate, options }); return gate.promise; } },
     '../NewsFlushServiceAbstractClass': { default: class { print(text) { xgbPublished.push(text); } } },
     '../../../shared/utils': { formatDateTime: () => 'now' },
     '../../../shared/xgbAuth': { getXuanGuBaoIvankaToken: () => xgbToken.promise },
+    '../../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
   }, {
+    AbortController,
     setTimeout: (fn, delay) => { xgbTimers.set(++xgbTimerId, { fn, delay }); return xgbTimerId; },
     clearTimeout: id => xgbTimers.delete(id),
+    console: { log() {}, warn() {}, error() {}, info() {} },
   }).default;
   const flushXgb = () => new Promise(resolve => setImmediate(resolve));
   const stoppedBeforeAuth = new XuanGuBao({});
@@ -168,7 +186,7 @@ async function main() {
   xgbToken = defer(); xgbToken.resolve('test-only-token');
   const stoppedDuringRequest = new XuanGuBao({});
   await flushXgb();
-  assert.ok(xgbRequests[0].options.cancelToken);
+  assert.ok(xgbRequests[0].options.signal instanceof AbortSignal);
   stoppedDuringRequest.destroy();
   xgbRequests[0].gate.resolve({ data: { code: 20000, data: { next_cursor: 'late', messages: [
     { id: 1, title: 'late', summary: '', impact: 0, created_at: 1 },
@@ -204,8 +222,8 @@ async function main() {
   assert.equal(xgbTimers.size, 1);
   stoppedBetweenPolls.destroy();
   assert.equal(xgbTimers.size, 0, 'destroying an idle poller clears its next refresh');
-  assert.equal(new Set(xgbRequests.map(request => request.options.cancelToken)).size, 4, 'each polling request gets its own cancellation token');
-  assert.deepEqual(xgbCancellations, [xgbRequests[0].options.cancelToken, xgbRequests[2].options.cancelToken], 'destruction cancels only in-flight requests, never completed requests');
+  assert.equal(new Set(xgbRequests.map(request => request.options.signal)).size, 4, 'each polling request gets its own abort signal');
+  assert.deepEqual(xgbRequests.filter((_, index) => [0, 2].includes(index)).map(request => request.options.signal.aborted), [true, true], 'destruction cancels only in-flight requests, never completed requests');
   console.log('PASS news polling cancels HTTP work, ignores late authentication/responses and clears scheduled refreshes');
 
   // ---- 金十公开快讯源：src/service/jin10Feed.ts + Jin10FlushService.ts ----
@@ -278,6 +296,7 @@ async function main() {
       default: class { print(text, source) { printed.push({ text, source }); } },
     },
     '../../../service/jin10Feed': feed,
+    '../../../shared/log': { default: { info() {}, warn: (...args) => warnings.push(args.join(' ')), error() {}, debug() {} } },
   }, {
     AbortController,
     console: { log() {}, info() {}, error() {}, warn: (...args) => warnings.push(args.join(' ')) },
@@ -395,27 +414,41 @@ async function main() {
 
   const outbound = [], requests2 = [];
   const axios2 = options => { const gate = defer(); requests2.push({ gate, options }); return gate.promise; };
-  let cancellations = 0;
-  axios2.CancelToken = { source: () => ({ token: {}, cancel: () => cancellations++ }) };
-  const { FetchBridge } = load('src/webview/fetchBridge.ts', { axios: { default: axios2 } });
+  const fetchPolicy = load('src/shared/fetchPolicy.ts', {});
+  const { FetchBridge } = load('src/webview/fetchBridge.ts', { axios: { default: axios2 }, '../shared/fetchPolicy': fetchPolicy }, { AbortController });
   const backendBridge = new FetchBridge(reply => outbound.push(reply));
-  const active = backendBridge.request({ sessionId: 'first', url: '/data', timeout: 0 });
+  const active = backendBridge.request({ sessionId: 'first', url: 'https://proxy.finance.qq.com/data', timeout: 0 });
   assert.equal(requests2[0].options.timeout, 15000);
   backendBridge.cancel('first');
   requests2[0].gate.resolve({ data: 'late', status: 200 }); await active;
-  assert.equal(outbound.length, 0); assert.equal(cancellations, 1);
-  const disposed = backendBridge.request({ sessionId: 'second', url: '/data' });
+  assert.equal(outbound.length, 0); assert.equal(requests2[0].options.signal.aborted, true);
+  const disposed = backendBridge.request({ sessionId: 'second', url: 'https://proxy.finance.qq.com/data' });
   backendBridge.dispose(); requests2[1].gate.reject(Error('cancelled')); await disposed;
-  assert.equal(outbound.length, 0); assert.equal(cancellations, 2);
+  assert.equal(outbound.length, 0); assert.equal(requests2[1].options.signal.aborted, true);
   console.log('PASS backend cancels HTTP work and suppresses replies after disposal');
+
+  const rejected = new FetchBridge(reply => outbound.push(reply));
+  const beforeBlocked = requests2.length;
+  await rejected.request({ sessionId: 'blocked-host', url: 'https://evil.example/steal' });
+  await rejected.request({ sessionId: 'blocked-method', url: 'https://proxy.finance.qq.com/data', method: 'DELETE' });
+  assert.equal(requests2.length, beforeBlocked, 'non-allowlisted hosts and methods never reach axios');
+  assert.equal(outbound.filter(reply => reply.success === false && /不在允许范围/.test(reply.response.message)).length, 2);
+  const sanitized = rejected.request({ sessionId: 'sanitized', url: 'https://proxy.finance.qq.com/data', baseURL: 'https://evil.example', proxy: { host: 'evil.example' }, headers: { 'hexin-v': 'token', Host: 'evil.example' } });
+  assert.equal(requests2[beforeBlocked].options.baseURL, undefined, 'baseURL overrides are dropped');
+  assert.equal(requests2[beforeBlocked].options.proxy, undefined, 'proxy overrides are dropped');
+  assert.equal(requests2[beforeBlocked].options.headers['hexin-v'], 'token');
+  assert.equal(requests2[beforeBlocked].options.headers.Host, undefined, 'Host overrides are stripped');
+  requests2[beforeBlocked].gate.resolve({ data: 'ok', status: 200 }); await sanitized;
+  rejected.dispose();
+  console.log('PASS bridge allowlist rejects unknown hosts/methods and strips URL-override options');
 
   for (const lateFailure of [false, true]) {
     const replies = [];
     const reused = new FetchBridge(reply => replies.push(reply));
     const oldIndex = requests2.length;
-    const old = reused.request({ sessionId: 'reused', url: '/old' });
+    const old = reused.request({ sessionId: 'reused', url: 'https://proxy.finance.qq.com/old' });
     reused.cancel('reused');
-    const current = reused.request({ sessionId: 'reused', url: '/current' });
+    const current = reused.request({ sessionId: 'reused', url: 'https://proxy.finance.qq.com/current' });
     if (lateFailure) requests2[oldIndex].gate.reject(Error('late failure'));
     else requests2[oldIndex].gate.resolve({ data: 'late', status: 200 });
     await old;
@@ -431,12 +464,17 @@ async function main() {
   let servers = 0, closes = 0, destroyed = 0, server;
   const { EventEmitter } = require('events');
   const { startProxyServer, disposeProxyServer } = load('src/webview/proxyService/proxyService.ts', {
-    http: { createServer: () => { servers++; server = new EventEmitter(); server.listen = (_port, fn) => fn(); server.address = () => ({ port: 16100 }); server.close = fn => { closes++; fn(); }; return server; } },
+    http: { createServer: () => { servers++; server = new EventEmitter(); server.listen = (...args) => { listenArgs = args; const fn = args[args.length - 1]; fn(); }; server.address = () => ({ port: 16100 }); server.close = fn => { closes++; fn(); }; return server; } },
     'http-proxy-middleware': { createProxyMiddleware: () => () => {} },
     './proxyConfig': { setEastmoneyPort() {}, getEastmoneyPort: () => 16100 },
     '../../shared/findAvailablePort': { findAvailablePort: async () => 16100 }, axios: { default: {} }, cheerio: {},
+    '../../shared/fetchPolicy': { isAllowedProxyOrigin: origin => origin === undefined || origin === null || /^vscode-webview/i.test(String(origin)) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(origin)) },
+    '../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
+    '../../shared/httpClient': { httpGet: async () => ({ data: '', headers: {}, status: 200 }) },
   });
+  let listenArgs;
   await Promise.all([startProxyServer(), startProxyServer()]); assert.equal(servers, 1);
+  assert.equal(listenArgs[1], '127.0.0.1', 'proxy binds to loopback only');
   server.emit('connection', { on() {}, destroy() { destroyed++; } });
   await disposeProxyServer(); assert.equal(closes, 1); assert.equal(destroyed, 1);
   await disposeProxyServer(); assert.equal(closes, 1);

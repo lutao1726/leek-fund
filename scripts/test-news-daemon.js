@@ -18,6 +18,7 @@ const mocks = {
   './impl/XuanGuBaoFLushServices': { default: Provider },
   './impl/ClsFlushService': { default: Provider },
   events: { EventEmitter },
+  '../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
 };
 const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/output/flash-news/FlashNewsDaemon.ts', 'utf8'), {

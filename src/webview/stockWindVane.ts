@@ -2,8 +2,9 @@ import { startProxyServer } from './proxyService/proxyService';
 import { ViewColumn, env, Uri } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import globalState from '../globalState';
-import { getTemplateFileContent } from '../shared/utils';
+import { getTemplateFileContent, injectWebviewInlineScript } from '../shared/utils';
 import { getEastMoneyHost, getEastmoneyPort } from './proxyService/proxyConfig';
+import Log from '../shared/log';
 
 export class StockWindVaneView {
   private static instance: StockWindVaneView;
@@ -19,7 +20,7 @@ export class StockWindVaneView {
   }
 
   public async show() {
-    await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
+    await startProxyServer().catch(error => Log.error('Proxy unavailable:', error));
     if (this.panel) {
       this.panel.reveal();
       return;
@@ -46,19 +47,12 @@ export class StockWindVaneView {
       const host = getEastMoneyHost();
       const url = `${host}/zhuti/#ggfxb`;
 
-      // 注入初始路由和 URL，避免通信延迟
-      const injectedScript = `
-        <script>
-          window.initialRoute = '${initialRoute}';
-          window.stockWindVaneUrl = '${url}';
-        </script>
-      `;
-      
       // 确保html是字符串并且包含<head>
       if (typeof html === 'string' && html.includes('<head>')) {
-        this.panel.webview.html = html.replace('<head>', `<head>${injectedScript}`);
+        // 注入初始路由和 URL，避免通信延迟；使用与页面 CSP 相同的 nonce。
+        this.panel.webview.html = injectWebviewInlineScript(html, `window.initialRoute = '${initialRoute}'; window.stockWindVaneUrl = '${url}';`);
       } else {
-        console.error('StockWindVaneView: html不是有效字符串或不包含<head>标签', typeof html, html?.length);
+        Log.error('StockWindVaneView: html不是有效字符串或不包含<head>标签', typeof html, html?.length);
         // 使用原始html（如果存在）或回退到错误页面
         this.panel.webview.html = html || `
           <!DOCTYPE html>
@@ -72,7 +66,7 @@ export class StockWindVaneView {
         `;
       }
     } catch (error) {
-      console.error('StockWindVaneView: 加载模板文件失败', error);
+      Log.error('StockWindVaneView: 加载模板文件失败', error);
       this.panel.webview.html = `
         <!DOCTYPE html>
         <html>
@@ -118,7 +112,7 @@ export class StockWindVaneView {
             command: 'openExternalSuccess'
           });
         } catch (e) {
-          console.error('StockWindVaneView: 外部打开失败', e);
+          Log.error('StockWindVaneView: 外部打开失败', e);
           this.panel.webview.postMessage({
             command: 'openExternalError'
           });

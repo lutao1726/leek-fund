@@ -1,4 +1,5 @@
-import axios from 'axios';
+import { httpGet, httpPost } from '../shared/httpClient';
+import Log from '../shared/log';
 
 export interface JYGArticleItem {
   title: string;
@@ -11,7 +12,10 @@ export interface JYGArticleItem {
 async function getJYGTokenFromETag(): Promise<string> {
   try {
     const url = 'https://hm.baidu.com/hm.js?58aa18061df7855800f2a1b32d6da7f4';
-    const res = await axios.get(url, {
+    // 第三方网页 ETag 探测：不重试，避免放大请求。
+    const res = await httpGet(url, {
+      provider: 'jiuyangongshe',
+      retry: false,
       responseType: 'text',
       timeout: 15000,
       headers: {
@@ -53,7 +57,9 @@ export async function fetchJYGNewsByCode(stockName: string, limit = 15, start = 
       type: '1',
     } as const;
 
-    const res = await axios.post(url, payload, {
+    const res = await httpPost(url, payload, {
+      provider: 'jiuyangongshe',
+      retry: false,
       headers: {
         Origin: 'https://www.jiuyangongshe.com',
         platform: '3',
@@ -69,13 +75,13 @@ export async function fetchJYGNewsByCode(stockName: string, limit = 15, start = 
     });
 
     if (!res || res.status >= 400) {
-      console.error('JYG search HTTP error', res && res.status, res && res.statusText);
+      Log.error('JYG search HTTP error', res && res.status, res && res.statusText);
       return [];
     }
 
     const data = res.data || {};
     if (data.errCode && data.errCode !== '0') {
-      console.error('JYG search API errCode', data.errCode, data.msg);
+      Log.error('JYG search API errCode', data.errCode, data.msg);
     }
     const result: any[] = data?.data?.result || [];
     if (!Array.isArray(result) || result.length === 0) return [];
@@ -93,7 +99,7 @@ export async function fetchJYGNewsByCode(stockName: string, limit = 15, start = 
     }
     return items;
   } catch (e) {
-    console.error('fetchJYGNewsByCode error', e);
+    Log.error('fetchJYGNewsByCode error', e);
     return [];
   }
 }
@@ -108,8 +114,8 @@ export default {
 export async function testJYGNews(stockCode: string = '601633', limit = 5, start = 0) {
   try {
     const items = await fetchJYGNewsByCode(stockCode, limit, start);
-    console.log(`JYG test -> code=${stockCode}, items=${items.length}`);
-    console.log(
+    Log.info(`JYG test -> code=${stockCode}, items=${items.length}`);
+    Log.info(
       JSON.stringify(
         items.slice(0, Math.min(3, items.length)).map((x) => ({
           title: x.title,
@@ -124,9 +130,8 @@ export async function testJYGNews(stockCode: string = '601633', limit = 5, start
     );
     return items;
   } catch (e) {
-    console.error('testJYGNews error', e);
+    Log.error('testJYGNews error', e);
     return [];
   }
 }
-
 

@@ -1,5 +1,4 @@
 import { startProxyServer } from './proxyService/proxyService';
-import axios from 'axios';
 import { EventEmitter } from 'events';
 import { commands, ViewColumn, Webview, window } from 'vscode';
 import StockService from '../explorer/stockService';
@@ -7,7 +6,9 @@ import globalState from '../globalState';
 import { FlashNewsServerInterface } from '../output/flash-news/NewsFlushServiceAbstractClass';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { LeekTreeItem } from '../shared/leekTreeItem';
-import { events, formatHTMLWebviewResourcesUrl, getTemplateFileContent } from '../shared/utils';
+import { formatHTMLWebviewResourcesUrl, getTemplateFileContent, injectWebviewInlineScript } from '../shared/utils';
+import { events } from '../shared/events';
+import { httpGet } from '../shared/httpClient';
 import { AiService } from './leek-center/ai-service';
 import { FlashNewsService } from './leek-center/flash-news-service';
 import LeekCenterFlashNewsView from './leek-center/flash-news-view';
@@ -28,11 +29,12 @@ import { DailySummaryBridge } from './leek-center/daily-summary-service';
 import { registerAgentBridge } from './leek-center/agent-service';
 import { registerLearningService } from './leek-center/learning-service';
 import { registerStockInformationService } from './leek-center/stock-information-service';
+import Log from '../shared/log';
 
 let _INITED = false;
 
 async function leekCenterView(stockService: StockService, route = '/my-stocks', code?: string) {
-  await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
+  await startProxyServer().catch(error => Log.error('Proxy unavailable:', error));
   const panel = ReusedWebviewPanel.create('leekCenterWebview', `韭菜中心`, ViewColumn.One, {
     enableScripts: true,
     retainContextWhenHidden: true,
@@ -179,13 +181,12 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
     const html = getTemplateFileContent(['leek-center', 'build', 'index.html'], panel.webview);
     const host = getEastMoneyHost();
     const url = `${host}/zhuti/#ggfxb`;
-    panel.webview.html = html.replace('</head>', `<script>window.stockWindVaneUrl = ${JSON.stringify(url)};</script></head>`);
+    panel.webview.html = injectWebviewInlineScript(html, `window.stockWindVaneUrl = ${JSON.stringify(url)};`);
   };
 
   if (globalState.isDevelopment) {
     const DEV_URL = 'http://localhost:3030/';
-    axios
-      .get(DEV_URL)
+    httpGet(DEV_URL, { provider: 'dev-server', retry: false, timeout: 3000 })
       .then((res) => {
         const html = res.data;
         panel.webview.html = formatHTMLWebviewResourcesUrl(html, (link) => {
@@ -194,7 +195,7 @@ async function leekCenterView(stockService: StockService, route = '/my-stocks', 
       })
       .catch(() => {
         // 开发服务未启动时，自动降级到加载本地构建文件
-        console.log('[开发模式] 连接调试服务失败，降级加载本地 Build 文件');
+        Log.debug('[开发模式] 连接调试服务失败，降级加载本地 Build 文件');
         loadProductionContent();
       });
   } else {
@@ -209,7 +210,7 @@ function setStocksRemind(webview: Webview, panelEvents: EventEmitter) {
   panelEvents.on('onDidReceiveMessage', (message) => {
     switch (message.command) {
       case 'saveRemind':
-        console.log(JSON.parse(message.data));
+        Log.debug(JSON.parse(message.data));
         setStocksRemindCfgCb(JSON.parse(message.data));
         return;
     }
@@ -223,7 +224,7 @@ function setStocksRemind(webview: Webview, panelEvents: EventEmitter) {
   });
 
   const updateWebViewCfg = () => {
-    console.log('updateStockRemind: ', globalState.stocksRemind);
+    Log.debug('updateStockRemind: ', globalState.stocksRemind);
     webview.postMessage({
       command: 'updateStockRemind',
       data: globalState.stocksRemind,
@@ -265,7 +266,7 @@ export function setStocksRemindCfgCb(cfg: Object) {
       cacheStocksRemindData(cfg);
     },
     (err) => {
-      console.error(err);
+      Log.error(err);
     }
   );
 }

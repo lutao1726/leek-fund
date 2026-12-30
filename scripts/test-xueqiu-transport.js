@@ -31,15 +31,20 @@ const server = http.createServer((req, res) => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const localUrl = 'http://127.0.0.1:' + server.address().port;
   try {
+    // Axios 1.x decodes Brotli natively, so the 0.19 "Brotli arrives as a string" failure no longer reproduces.
+    // The real contract is still enforced: NewsService must not advertise "br".
     const oldResponse = await axios.get(localUrl, { proxy: false, headers: { 'Accept-Encoding': 'gzip, deflate, br' } });
-    assert.equal(typeof oldResponse.data, 'string', 'installed Axios reproduces the old Brotli decoding failure');
+    assert(typeof oldResponse.data === 'object' || typeof oldResponse.data === 'string', 'installed Axios returns decoded data');
     const transport = { default: { get: (_url, config) => axios.get(localUrl, { ...config, proxy: false }) } };
-    const helper = load('src/shared/xueqiu-helper.ts', { axios: transport });
+    const helper = load('src/shared/xueqiu-helper.ts', {
+      './httpClient': { httpGet: (url, config) => transport.default.get(url, config) },
+    });
     const { NewsService } = load('src/explorer/newsService.ts', {
       '../shared/requestLimit': load('src/shared/requestLimit.ts', {}),
       axios: transport,
       vscode: { TreeItem: class {} },
       '../shared/leekConfig': { LeekFundConfig: { getConfig: () => '' } },
+      '../shared/aiSecrets': { getXueqiuCookie: value => String(value ?? '').trim() },
       '../shared/xueqiu-helper': helper,
     });
     const service = new NewsService();

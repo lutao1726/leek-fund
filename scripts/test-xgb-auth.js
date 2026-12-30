@@ -18,7 +18,12 @@ function harness() {
   const source = fs.readFileSync(filename, 'utf8');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
   const m = new Module(filename, module);
-  m.require = name => ({ vscode, '../globalState': { default: { context } }, axios: { default: { post: async (...args) => { requests.push(args); return post(...args); } } } })[name];
+  m.require = name => ({
+    vscode,
+    '../globalState': { default: { context } },
+    './httpClient': { httpPost: async (url, data, config) => { requests.push([url, data, config]); return post({ data }); } },
+    './log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
+  })[name];
   m._compile(compiled, filename);
   m.exports.registerXuanGuBaoAuth(context);
   return { ...m.exports, values, inputs, logs, requests, configure: () => handlers['leek-fund.configureXuanGuBaoAccount'](), clear: () => handlers['leek-fund.clearXuanGuBaoAccount'](), setPost: fn => { post = fn; } };

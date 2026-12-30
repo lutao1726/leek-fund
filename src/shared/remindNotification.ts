@@ -7,6 +7,7 @@ import { multi1000 } from './utils';
 import { muted, noticeLog } from './quietHours';
 import { LeekFundConfig } from './leekConfig';
 import { webhook } from '../service/webhook';
+import Log from './log';
 
 export function executeStocksRemind(
   newStockList: Array<LeekTreeItem>,
@@ -56,7 +57,7 @@ export function executeStocksRemind(
           if (currentPrice === 0) return;
 
           if (priceRange > marginPrice) {
-            console.log('价格提醒:', oldPrice, currentPrice, remindPrice);
+            Log.info('价格提醒:', oldPrice, currentPrice, remindPrice);
             showRemindNotice(
               info,
               `股价提醒：「${info.name}」 ${currentUpdown > 0 ? '上涨' : '下跌'}至 ${info.price}`
@@ -85,7 +86,7 @@ export function executeStocksRemind(
         });
       }
     } catch (err) {
-      console.error(err);
+      Log.error(err);
     }
   });
 }

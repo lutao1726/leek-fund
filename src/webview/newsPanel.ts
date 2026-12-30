@@ -3,7 +3,7 @@ import { randomBytes } from 'crypto';
 import FlashNewsDaemon from '../output/flash-news/FlashNewsDaemon';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { isNewsSource, NEWS_SOURCE_LABELS, NewsEntry, normalizeNews } from '../shared/presentation';
-import { events } from '../shared/utils';
+import { events } from '../shared/events';
 
 export class NewsPanel implements WebviewViewProvider {
   private view?: WebviewView;

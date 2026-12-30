@@ -1,7 +1,7 @@
 import { CodeLens, DecorationRangeBehavior, Disposable, EventEmitter, languages, MarkdownString, Position, Range, TextDocument, TextEditor, ThemeColor, window } from 'vscode';
 import StockService from '../explorer/stockService';
 import { LeekFundConfig } from '../shared/leekConfig';
-import { events } from '../shared/utils';
+import { events } from '../shared/events';
 import { portfolio } from './portfolio';
 import { plainText } from '../shared/presentation';
 

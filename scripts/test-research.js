@@ -19,7 +19,7 @@ function load(file, mocks = {}) {
   return mod.exports;
 }
 const { parseResearchBody, calculateExposure, researchMarkdown, validateResearchReferences, canResumeResearch, researchReferenceGuide, researchSourceGap } = require('../src/shared/research.ts');
-const { parseDailyHistory } = load('src/service/researchData.ts', { '../globalState': { default: {} } });
+const { parseDailyHistory } = load('src/service/researchData.ts', { '../globalState': { default: {} }, '../shared/httpClient': { httpGet: async () => ({ data: '' }) } });
 const { watchDeadline, watchState, researchWatchMarkdown, watchSource, summarizeWatches } = require('../src/shared/researchWatch.ts');
 const { packResearchSources } = require('../src/service/researchEvidence.ts');
 const body = { summary: '冻结证据支持观察，后续仍需核实', support: ['[S1] 行情快照'], counter: ['公告尚未获取'], conditions: ['下一交易日核对量价'], invalidation: ['原有趋势无法延续'], limitations: ['缺少财报'] };
@@ -48,8 +48,10 @@ function harness(saved) {
     rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
   } }, Uri: { joinPath: (...parts) => parts.join('/') } };
   class FakeOpenAI { constructor(options) { connections.push(options); this.chat = { completions: { create: (...args) => { calls++; return generate(...args); } } }; } }
+  const aiClient = load('src/service/aiClient.ts', { openai: { default: FakeOpenAI } });
   class FakeData { news(...args) { return news(...args); } collect(...args) { return collect(...args); } }
   const { ResearchService } = load('src/service/research.ts', { vscode, openai: { default: FakeOpenAI },
+    './aiClient': aiClient,
     './portfolio': { portfolio: { read: () => holdings } }, './researchData': { ResearchData: FakeData, throwIfCancelled: signal => { if (signal.aborted) throw new Error('cancelled'); } } });
   const context = { globalStorageUri: '/storage', subscriptions: [] };
   const service = new ResearchService();
@@ -172,16 +174,14 @@ test('vendor history parses JSONP, sorts dates and rejects error envelopes', () 
   assert.deepEqual(parseDailyHistory([{ status: 1, hq: rows }], ''), []);
   assert.deepEqual(parseDailyHistory('<html>error</html>', ''), []);
 });
-test('vendor requests bridge AbortSignal cancellation to Axios 0.19 tokens', async () => {
-  const axios = require('axios');
+test('vendor requests pass the task AbortSignal straight through to Axios', async () => {
   const started = deferred();
-  const { ResearchData } = load('src/service/researchData.ts', { '../globalState': { default: {} }, axios: { default: {
-    CancelToken: axios.CancelToken,
-    get: (_, options) => new Promise((resolve, reject) => { started.resolve(options); options.cancelToken.promise.then(reject); }),
-  } } });
+  const { ResearchData } = load('src/service/researchData.ts', { '../globalState': { default: {} }, '../shared/httpClient': {
+    httpGet: (_, options) => new Promise((resolve, reject) => { started.resolve(options); options.signal.addEventListener('abort', () => reject(new Error('canceled')), { once: true }); }),
+  } });
   const controller = new AbortController();
   const request = new ResearchData().history('sh600519', '3m', controller.signal);
-  const options = await started.promise; assert.equal(options.timeout, 15000); controller.abort();
+  const options = await started.promise; assert.equal(options.timeout, 15000); assert.equal(options.signal, controller.signal); controller.abort();
   await assert.rejects(request, /取消/);
 });
 test('duplicate stock jobs share one request and history persists without credentials', async () => {
@@ -831,9 +831,8 @@ test('oversized portfolio essentials stop before another paid call and retain al
 });
 
 function historyHarness(native) {
-  const axios = require('axios');
   return load('src/service/researchData.ts', { '../globalState': { default: {} }, './marketData': { marketData: {}, fetchMarketJSON: native },
-    axios: { default: { CancelToken: axios.CancelToken, get: async () => { throw new Error('proxy request failed'); } } } }).ResearchData;
+    '../shared/httpClient': { httpGet: async () => { throw new Error('proxy request failed'); } } }).ResearchData;
 }
 test('history retries a proxy-sensitive failure through the shared transport with original provenance', async () => {
   const calls = [];

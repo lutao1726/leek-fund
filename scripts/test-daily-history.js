@@ -16,7 +16,7 @@ function load(file, mocks) {
   }).outputText, filename);
   return mod.exports;
 }
-const { parseDailyHistory } = load('src/service/researchData.ts', { '../globalState': { default: {} } });
+const { parseDailyHistory } = load('src/service/researchData.ts', { '../globalState': { default: {} }, '../shared/httpClient': { httpGet: async () => ({ data: '' }) } });
 const { decodeDailyHistory } = require('../src/shared/dailyHistory.ts');
 const daily = (date, extra = {}) => ({ date, open: '10', close: '12', high: '13', low: '9', volume: '100', ...extra });
 const row = value => [value.date, value.open, value.close, value.high, value.low, value.volume];
@@ -90,13 +90,13 @@ test('history requests and upper date bounds use the same Shanghai day across UT
     const urls = [];
     const { ResearchData } = load('src/service/researchData.ts', {
       '../globalState': { default: {} }, './marketData': { fetchMarketJSON: async () => { throw Error('unexpected fallback'); } },
-      axios: { default: { CancelToken: require('axios').CancelToken, get: async url => {
+      '../shared/httpClient': { httpGet: async url => {
         urls.push(url);
         return { data: [{ code: 'cn_600519', status: 0, hq: [
           ['2026-12-02', '10', '12', '2', '20%', '9', '13', '100'],
           ['2026-12-03', '10', '12', '2', '20%', '9', '13', '100'],
         ] }] };
-      } } },
+      } },
     });
     const source = await new ResearchData().history('sh600519', '1w', new AbortController().signal);
     assert.match(urls[0], /end=20261202/);

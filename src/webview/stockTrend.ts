@@ -8,6 +8,7 @@ import { getEastMoneyHost } from './proxyService/proxyConfig';
 import { installBossMode } from './bossMode';
 import { CandleSnapshot, watchCandles, TrendSnapshot, watchStockTrend } from '../service/stockTrendData';
 import { localTrendMarkup, localTrendScript, localTrendStyles } from './localStockTrend';
+import Log from '../shared/log';
 
 interface TrendSession {
   id: string;
@@ -25,7 +26,7 @@ async function detailsUrl(code: string, stockCode: string) {
   if (/^(nf|hf)_/.test(stockCode)) {
     return `https://finance.sina.com.cn/futures/quotes/${encodeURIComponent(stockCode.slice(3).toUpperCase())}.shtml`;
   }
-  await startProxyServer().catch(error => console.error('Proxy unavailable:', error));
+  await startProxyServer().catch(error => Log.error('Proxy unavailable:', error));
   const market = stockCode.startsWith('sh') || stockCode.startsWith('gb_') ? '1' :
     stockCode.startsWith('hk') ? '116' : stockCode.startsWith('usr_') ? '105' : '0';
   const symbol = encodeURIComponent(code.slice(1));
@@ -92,7 +93,7 @@ function stockTrend(code: string, name: string, stockCode: string) {
         };
         void watchStockTrend(session.symbol, watch.signal, publish, session.snapshot).catch(error => {
           if (!watch.signal.aborted) {
-            console.error('Stock trend request failed:', error);
+            Log.error('Stock trend request failed:', error);
             publish(undefined, 'error');
             stopWatch(session);
           }

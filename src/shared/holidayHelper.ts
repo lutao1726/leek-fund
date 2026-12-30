@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { httpGet } from './httpClient';
 import { formatDate, randHeader } from './utils';
 import Log from './log';
 
@@ -12,7 +12,9 @@ export class HolidayHelper {
     // https://timor.tech/api/holiday/year/2020
     const url = `https://timor.tech/api/holiday/info/${year}`;
     try {
-      const response = await axios.get(url, {
+      const response = await httpGet(url, {
+        provider: 'timor',
+        timeout: 8000,
         headers: {
           ...randHeader(),
           Referer: 'https://timor.tech/',
@@ -44,8 +46,8 @@ export class HolidayHelper {
 
       return data;
     } catch (err) {
-      console.log(url);
-      console.error(err);
+      Log.info(url);
+      Log.error(err);
       return null;
     }
   };
@@ -59,7 +61,9 @@ export class HolidayHelper {
     // https://timor.tech/api/holiday/info/2020-09-18
     const url = `https://timor.tech/api/holiday/info/${formatDate(date)}`;
     try {
-      const response = await axios.get(url, {
+      const response = await httpGet(url, {
+        provider: 'timor',
+        timeout: 8000,
         headers: {
           ...randHeader(),
           Referer: 'https://timor.tech/',
@@ -91,8 +95,8 @@ export class HolidayHelper {
 
       return data;
     } catch (err) {
-      console.log(url);
-      console.error(err);
+      Log.info(url);
+      Log.error(err);
       return null;
     }
   };

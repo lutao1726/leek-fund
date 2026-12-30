@@ -7,6 +7,7 @@ const Module = require('module');
 const ts = require('typescript');
 const axios = require('axios');
 const { EventEmitter } = require('events');
+require.extensions['.ts'] = (mod, filename) => mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, filename);
 
 function load(file, mocks = {}) {
   const filename = path.resolve(__dirname, '..', file);
@@ -62,7 +63,7 @@ test('market requests run concurrently, retain chart fields, and discard invalid
       return request;
     },
   } });
-  const result = fetchDashboardData(axios.CancelToken.source().token);
+  const result = fetchDashboardData(new AbortController().signal);
   assert.equal(calls.length, 3);
   assert(calls.every(call => call.timeout === 10000));
   gate.resolve();
@@ -162,8 +163,8 @@ test('closing a page during startup leaves no listener', async () => {
 
 test('closing the last page cancels upstream work and closes active connections', async () => {
   const started = deferred(); let cancelled = false;
-  const server = new EastMoneyDataServer({ port: 0, load: token => new Promise((resolve, reject) => {
-    token.promise.then(reason => { cancelled = true; reject(reason); });
+  const server = new EastMoneyDataServer({ port: 0, load: signal => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => { cancelled = true; reject(new Error('aborted')); }, { once: true });
     started.resolve();
   }) });
   const owner = {};

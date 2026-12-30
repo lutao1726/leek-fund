@@ -1,4 +1,5 @@
-import axios, { AxiosRequestConfig } from 'axios';
+import { AxiosRequestConfig } from 'axios';
+import { httpGet } from '../shared/httpClient';
 import globalState from '../globalState';
 import { ResearchLevel, ResearchQuote, ResearchSource, StockEvidence } from '../shared/research';
 import { fetchMarketJSON, marketData } from './marketData';
@@ -12,14 +13,10 @@ export function throwIfCancelled(signal: AbortSignal) {
   if (signal.aborted) throw new Error('任务已取消');
 }
 
-// Axios 0.19 supports CancelToken; bridge the task's AbortSignal and release its listener.
+// 研究日线/快讯抓取：统一走 httpClient，透传 AbortSignal；失败由调用方降级为缺失来源。
 async function cancellableGet(url: string, signal: AbortSignal, config: AxiosRequestConfig) {
   throwIfCancelled(signal);
-  const source = axios.CancelToken.source();
-  const abort = () => source.cancel('任务已取消');
-  signal.addEventListener('abort', abort, { once: true });
-  try { return await axios.get(url, { ...config, cancelToken: source.token }); }
-  finally { signal.removeEventListener('abort', abort); }
+  return await httpGet(url, { ...config, signal, provider: 'research-data', retry: false });
 }
 
 export class ResearchData {

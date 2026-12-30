@@ -10,13 +10,12 @@ let response;
 let sequence = 0;
 const exportsObject = {};
 const mocks = {
-  axios: { default: {
-    CancelToken: { source: () => ({ token: {}, cancel() {} }) },
-    get: async (_url, options) => { requests.push(options); return response(); },
-  } },
+  '../../../shared/httpClient': { httpGet: async (_url, options) => { requests.push(options); return response(); } },
+  '../../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
   '../NewsFlushServiceAbstractClass': { default: class { print(text, source) { published.push({ text, source }); } } },
   '../../../shared/utils': { formatDateTime: date => date.toISOString() },
   '../../../shared/xgbAuth': { getXuanGuBaoIvankaToken: async () => null },
+  '../../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
 };
 vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/output/flash-news/impl/XuanGuBaoFLushServices.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -24,6 +23,7 @@ vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/output/flash-news/imp
   exports: exportsObject,
   require: id => { if (!(id in mocks)) throw Error('Unexpected dependency ' + id); return mocks[id]; },
   console: { log() {}, warn() {} },
+  AbortController,
   setTimeout: (run, delay) => { timers.set(++sequence, { run, delay }); return sequence; },
   clearTimeout: id => timers.delete(id),
 });

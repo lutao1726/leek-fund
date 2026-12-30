@@ -89,10 +89,15 @@ test('production adapter freezes connections and never persists keys or raw prov
   let config = { apiKey: 'fake-original-secret', baseUrl: 'https://original.invalid/v1', model: 'original-model' }, reject = false;
   let reply = { choices: [{ message: { content: 'invalid JSON' } }], usage: { prompt_tokens: 7, completion_tokens: 2 } };
   class FakeOpenAI { constructor(options) { connections.push(options); this.chat = { completions: { create: async () => { if (reject) throw { status: 401, message: 'fake-original-secret' }; return reply; } } }; } }
-  const mocks = { openai: { default: FakeOpenAI }, vscode: { Uri: { joinPath: (...parts) => parts.join('/') }, workspace: { getConfiguration: () => ({ get: () => config }), fs: {
+  const aiClientFile = path.resolve(__dirname, '../src/service/aiClient.ts'), aiClientModule = new Module(aiClientFile, module);
+  aiClientModule.filename = aiClientFile; aiClientModule.paths = Module._nodeModulePaths(path.dirname(aiClientFile));
+  const aiClientOriginal = aiClientModule.require.bind(aiClientModule);
+  aiClientModule.require = name => name === 'openai' ? { default: FakeOpenAI } : aiClientOriginal(name);
+  aiClientModule._compile(ts.transpileModule(fs.readFileSync(aiClientFile, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, aiClientFile);
+  const mocks = { vscode: { Uri: { joinPath: (...parts) => parts.join('/') }, workspace: { getConfiguration: () => ({ get: () => config }), fs: {
     readFile: async file => { if (!files.has(file)) throw Object.assign(new Error(), { code: 'ENOENT' }); return files.get(file); }, createDirectory: async () => {},
     writeFile: async (file, bytes) => { files.set(file, Buffer.from(bytes)); }, rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from); },
-  } } } };
+  } } }, './aiClient': aiClientModule.exports };
   const filename = path.resolve(__dirname, '../src/service/authorConsensus.ts'), mod = new Module(filename, module); mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const original = mod.require.bind(mod); mod.require = name => Object.hasOwn(mocks, name) ? mocks[name] : original(name);
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, filename);

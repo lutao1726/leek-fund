@@ -2,7 +2,7 @@ import { WebviewPanel } from 'vscode';
 import StockService from '../../explorer/stockService';
 import { LeekFundConfig } from '../../shared/leekConfig';
 import { DISPLAY_DEFAULTS, DisplayPreferences, validatePreferences } from '../../shared/presentation';
-import { events } from '../../shared/utils';
+import { events } from '../../shared/events';
 import { webhook } from '../../service/webhook';
 import { clearXuanGuBaoAccount, saveXuanGuBaoAccount, xuanGuBaoAccountStatus } from '../../shared/xgbAuth';
 import { clearJin10Token, getJin10Token, jin10AccountStatus, readJin10Token, saveJin10Token } from '../../shared/jin10Auth';

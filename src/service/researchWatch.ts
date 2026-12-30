@@ -8,6 +8,7 @@ import { marketData } from './marketData';
 import { research } from './research';
 import { muted, noticeLog } from '../shared/quietHours';
 import { webhook } from './webhook';
+import Log from '../shared/log';
 
 const storageKey = 'researchWatch.v1';
 
@@ -32,8 +33,8 @@ class ResearchWatch {
   initialize(context: ExtensionContext) {
     this.context = context;
     this.disposed = false;
-    this.timer = setInterval(() => { void this.evaluate().catch(() => console.warn('Research watch evaluation failed')); }, 60000);
-    void this.evaluate().catch(() => console.warn('Research watch evaluation failed'));
+    this.timer = setInterval(() => { void this.evaluate().catch(() => Log.warn('Research watch evaluation failed')); }, 60000);
+    void this.evaluate().catch(() => Log.warn('Research watch evaluation failed'));
   }
 
   list(): ResearchWatchRule[] {
@@ -128,7 +129,7 @@ class ResearchWatch {
       const completed = rules.filter(rule => watchState(rule, Date.now()) !== 'pending');
       return [added, ...pending, ...completed.slice(0, 99 - pending.length)];
     });
-    void this.evaluate().catch(() => console.warn('Research watch evaluation failed'));
+    void this.evaluate().catch(() => Log.warn('Research watch evaluation failed'));
   }
 
   async review(id: unknown) {

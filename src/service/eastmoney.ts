@@ -1,7 +1,7 @@
-import axios, { CancelToken, CancelTokenSource } from 'axios';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import { Socket } from 'net';
 import { get } from 'https';
+import Log from '../shared/log';
 
 export type DashboardData = Record<string, unknown>;
 type MarketRow = { f14: string; f174: number | string };
@@ -22,18 +22,20 @@ const coordinates: Record<string, number[]> = {
   新疆: [87.617733, 43.792818], 台湾: [121.509062, 25.044332],
 };
 
-function fetchMarket(type: number, cancelToken: CancelToken): Promise<MarketRow[]> {
+function fetchMarket(type: number, signal: AbortSignal): Promise<MarketRow[]> {
   return new Promise((resolve, reject) => {
-    cancelToken.throwIfRequested();
+    if (signal.aborted) { reject(new Error('资金流请求已取消')); return; }
     let settled = false;
     let timeout: NodeJS.Timeout;
     const finish = (error?: Error, rows?: MarketRow[]) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
       if (error) reject(error);
       else resolve(rows || []);
     };
+    const onAbort = () => { if (!settled) abort(); };
     const url = `https://data.eastmoney.com/dataapi/bkzj/getbkzj?key=f174&code=m%3A90%2Bt%3A${type}`;
     const request = get(url, { timeout: 10000 }, response => {
       if (response.statusCode !== 200) {
@@ -61,7 +63,7 @@ function fetchMarket(type: number, cancelToken: CancelToken): Promise<MarketRow[
     timeout = setTimeout(abort, 10000);
     request.on('timeout', abort);
     request.on('error', error => finish(error));
-    cancelToken.promise.then(() => { if (!settled) abort(); });
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
@@ -78,8 +80,8 @@ function chartData(rows: MarketRow[], prefix: string, fixedPadding?: number): Da
   };
 }
 
-export async function fetchDashboardData(cancelToken: CancelToken): Promise<DashboardData> {
-  const [regions, concepts, industries] = await Promise.all([1, 3, 2].map(type => fetchMarket(type, cancelToken)));
+export async function fetchDashboardData(signal: AbortSignal): Promise<DashboardData> {
+  const [regions, concepts, industries] = await Promise.all([1, 3, 2].map(type => fetchMarket(type, signal)));
   const rank = (rows: MarketRow[]) => rows.filter(row => !excludedNames.some(name => row.f14.includes(name)))
     .sort((a, b) => Number(b.f174) - Number(a.f174));
   const rankedConcepts = rank(concepts);
@@ -102,14 +104,14 @@ export class EastMoneyDataServer {
   private readonly sockets = new Set<Socket>();
   private lifecycle: Promise<void> = Promise.resolve();
   private pending?: Promise<DashboardData>;
-  private cancelSource?: CancelTokenSource;
+  private cancelSource?: AbortController;
   private cache?: { data: DashboardData; expiresAt: number };
   private generation = 0;
   private readonly port: number;
   private readonly cacheMs: number;
-  private readonly load: (token: CancelToken) => Promise<DashboardData>;
+  private readonly load: (signal: AbortSignal) => Promise<DashboardData>;
 
-  constructor(options: { port?: number; cacheMs?: number; load?: (token: CancelToken) => Promise<DashboardData> } = {}) {
+  constructor(options: { port?: number; cacheMs?: number; load?: (signal: AbortSignal) => Promise<DashboardData> } = {}) {
     // The embedded le5le dashboard subscribes to localhost:17100.
     this.port = options.port ?? 17100;
     this.cacheMs = options.cacheMs ?? 5000;
@@ -168,7 +170,7 @@ export class EastMoneyDataServer {
         server.once('error', onError);
         server.listen(this.port, '127.0.0.1', () => {
           server.off('error', onError);
-          server.on('error', error => console.error('资金大屏服务错误', error));
+      server.on('error', error => Log.error('资金大屏服务错误', error));
           resolve();
         });
       });
@@ -183,7 +185,7 @@ export class EastMoneyDataServer {
     this.generation++;
     this.cache = undefined;
     this.pending = undefined;
-    this.cancelSource?.cancel('资金大屏已关闭');
+    this.cancelSource?.abort();
     this.cancelSource = undefined;
     const server = this.server;
     this.server = undefined;
@@ -199,13 +201,13 @@ export class EastMoneyDataServer {
     if (this.cache && this.cache.expiresAt > Date.now()) return Promise.resolve(this.cache.data);
     if (this.pending) return this.pending;
     const generation = this.generation;
-    const source = axios.CancelToken.source();
+    const source = new AbortController();
     this.cancelSource = source;
-    const pending = Promise.resolve().then(() => this.load(source.token)).then(data => {
+    const pending = Promise.resolve().then(() => this.load(source.signal)).then(data => {
       if (this.generation === generation) this.cache = { data, expiresAt: Date.now() + this.cacheMs };
       return data;
     }).catch(error => {
-      source.cancel('资金流请求失败');
+      source.abort();
       throw error;
     }).finally(() => {
       if (this.pending === pending) {

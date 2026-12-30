@@ -15,6 +15,7 @@ function harness() {
     vscode: { TreeItem: class { constructor(label) { this.label = label; } }, Uri: { parse: uri => uri }, window: { showWarningMessage: async text => { warnings.push(text); } }, commands: { executeCommand() {} } },
     '../shared/utils': { randHeader: () => ({}) },
     '../shared/leekConfig': { LeekFundConfig: { getConfig: () => state.cookie } },
+    '../shared/aiSecrets': { getXueqiuCookie: value => String(value ?? '').trim() },
     '../shared/xueqiu-helper': { defaultXueQiuHeaders: {}, getXueQiuToken: async () => { state.initCalls++; return init(); } },
   };
   const m = new Module(filename, module);

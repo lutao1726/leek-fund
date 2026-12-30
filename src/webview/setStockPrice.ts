@@ -7,6 +7,7 @@ import { IAmount } from '../shared/typed';
 import { formatDate, getTemplateFileContent } from '../shared/utils';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
 import { cloneDeep } from 'lodash';
+import Log from '../shared/log';
 
 async function setStockPrice(stockService: StockService) {
   const panel = ReusedWebviewPanel.create(
@@ -22,7 +23,7 @@ async function setStockPrice(stockService: StockService) {
   panel.webview.onDidReceiveMessage((message) => {
     switch (message.command) {
       case 'success':
-        console.log(JSON.parse(message.text));
+        Log.debug(JSON.parse(message.text));
         setStockPriceCfgCb(JSON.parse(message.text));
         return;
       case 'alert':
@@ -42,9 +43,6 @@ async function setStockPrice(stockService: StockService) {
           sortType: message.sortType,
         });
         return;
-      case 'telemetry':
-        globalState.telemetry.sendEvent('shareByPicture', { type: message.type });
-        return;
     }
   }, undefined);
 
@@ -61,7 +59,7 @@ async function setStockPrice(stockService: StockService) {
 
 function stockDataHandler(stockService: StockService) {
   const stockList: LeekTreeItem[] = cloneDeep(stockService.getSelfSelected());
-  console.log('list', stockList);
+  Log.debug('list', stockList);
   const amountObj: any = globalState.stockPrice || {};
   const list = stockList.map((item: LeekTreeItem) => {
     return {

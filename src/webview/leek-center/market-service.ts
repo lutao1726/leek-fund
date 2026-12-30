@@ -2,7 +2,7 @@ import { WebviewPanel } from 'vscode';
 import { MarketDataService, marketData } from '../../service/marketData';
 import { assertBoard, assertStock, CHANGE_TYPES, StockScope } from '../../shared/market';
 import { LeekFundConfig } from '../../shared/leekConfig';
-import { events } from '../../shared/utils';
+import { events } from '../../shared/events';
 
 export class MarketPreferences {
   private pending: Promise<unknown> = Promise.resolve();

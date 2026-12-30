@@ -6,7 +6,8 @@ import globalState from '../globalState';
 import { DEFAULT_LABEL_FORMAT } from '../shared/constant';
 import { LeekFundConfig } from '../shared/leekConfig';
 import { LeekTreeItem } from '../shared/leekTreeItem';
-import { events, formatLabelString } from '../shared/utils';
+import { events } from '../shared/events';
+import { formatLabelString } from '../shared/utils';
 
 export class StatusBar {
   private stockService: StockService;

@@ -1,4 +1,4 @@
-import { AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
 import { assertMainlandStock, LockupDateRange, StockInformationItem, StockInformationKind, StockInformationPage } from '../shared/stockInformation';
 
 type Request = (config: AxiosRequestConfig) => Promise<any>;

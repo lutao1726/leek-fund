@@ -34,7 +34,8 @@ const Service = load('src/explorer/binanceService.ts', {
   '../shared/leekConfig': { LeekFundConfig: { getConfig: (key, fallback) => settings[key] ?? fallback } },
   '../shared/binance': { binanceCode }, './binanceQuotes': { binanceQuotes: cache },
   '../shared/portfolio': { readPositions: raw => Object.keys(raw).map(code => ({ code })) },
-  '../shared/utils': { events: bus, randHeader: () => ({}), sortData: rows => rows },
+  '../shared/utils': { randHeader: () => ({}), sortData: rows => rows },
+  '../shared/events': { events: bus },
   './leekService': { LeekService: class {} },
 }).default;
 (async () => {

@@ -238,8 +238,10 @@ module.exports = function (webpackEnv) {
       minimize: isEnvProduction,
       minimizer: [
         // This is only used in production mode
-        new TerserPlugin({
-          parallel: 2,
+    new TerserPlugin({
+      // CRA4's jest-worker can hit ENOMEM on memory-constrained Windows hosts; a single
+      // worker keeps the same output while staying inside the process budget.
+      parallel: false,
           terserOptions: {
             parse: {
               // We want terser to parse ecma 8 code. However, we don't want it

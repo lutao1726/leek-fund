@@ -351,7 +351,7 @@ function fixture(service) {
   const state = { 'leek-fund.stocks': ['sh600519'], 'leek-fund.followedBoards': [] }; const events = new EventEmitter();
   const prefs = { LeekFundConfig: { getConfig: (key, fallback) => state[key] ?? fallback, setConfig: async (key, value) => { state[key] = value; events.emit('onDidChangeConfiguration'); } } };
   const exports = {};
-  const mocks = { '../../service/marketData': { marketData: service }, '../../shared/market': market, '../../shared/leekConfig': prefs, '../../shared/utils': { events } };
+  const mocks = { '../../service/marketData': { marketData: service }, '../../shared/market': market, '../../shared/leekConfig': prefs, '../../shared/utils': { events }, '../../shared/events': { events } };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/webview/leek-center/market-service.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText,
     { exports, require: id => { if (!(id in mocks)) throw new Error('Unexpected ' + id); return mocks[id]; }, AbortController, console }, { filename: 'market-service.ts' });
   const listeners = {}; const sent = [];

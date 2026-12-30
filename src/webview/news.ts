@@ -4,7 +4,6 @@
  * @description: 雪球用户动态
  */
 
-import Axios from 'axios';
 import { timelineText } from '../shared/authorReview';
 import { ViewColumn, WebviewPanel } from 'vscode';
 import { NewsService } from '../explorer/newsService';
@@ -34,20 +33,20 @@ function openNews(
   }
   const session = sessions.get(panel)!;
   session.stop?.();
-  const source = Axios.CancelToken.source();
+  const source = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   let articles: string[] = [];
   let updated = '';
   let lastError = '';
   let failures = 0;
   session.stop = () => {
-    source.cancel();
+    source.abort();
     if (timer) clearTimeout(timer);
   };
   const refresh = async () => {
     try {
-      const rows = await newsService.getNewsDataStrict(userId, source.token);
-      if (source.token.reason) return;
+      const rows = await newsService.getNewsDataStrict(userId, source.signal);
+      if (source.signal.aborted) return;
       const next = xuqiuArticleTemp(rows, hideAvatar);
       failures = 0;
       if (updated && !lastError && articles.length === next.length && next.every((row, i) => articles[i] === row)) return;
@@ -56,14 +55,14 @@ function openNews(
       updated = formatDateTime(new Date());
       panel.webview.html = getWebviewContent(articles, updated, articles.length ? '' : '暂无动态');
     } catch (error) {
-      if (source.token.reason) return;
+      if (source.signal.aborted) return;
       const message = error instanceof Error ? error.message : '请稍后重试';
       failures++;
       if (lastError === message && failures > 1) return;
       lastError = message;
       panel.webview.html = getWebviewContent(articles, updated, '刷新失败，' + message + (updated ? '。以下为上次刷新结果。' : ''));
     } finally {
-      if (!source.token.reason) timer = setTimeout(refresh,
+      if (!source.signal.aborted) timer = setTimeout(refresh,
         Math.min(300000, globalState.newsIntervalTime * 2 ** Math.min(failures, 4)));
     }
   };

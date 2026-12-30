@@ -2,6 +2,7 @@ import Jin10FlushService from './impl/Jin10FlushService';
 import XuanGuBaoFlushService from './impl/XuanGuBaoFLushServices';
 import ClsFlushService from './impl/ClsFlushService';
 import { EventEmitter } from 'events';
+import Log from '../../shared/log';
 import type { SummaryNewsInput } from '../../shared/dailySummary';
 import type { Jin10Flash } from '../../service/jin10Flash';
 import NewsFlushServiceAbstractClass, {
@@ -15,7 +16,7 @@ const newsUpdates = new EventEmitter();
 
 function notify(action: () => void) {
   try { action(); }
-  catch { console.warn('快讯回调执行失败'); }
+    catch { Log.warn('快讯回调执行失败'); }
 }
 
 export default class FlashNewsDaemon {

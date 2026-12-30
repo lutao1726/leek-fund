@@ -1,6 +1,7 @@
-import axios from 'axios';
 import { commands, ExtensionContext, window } from 'vscode';
 import globalState from '../globalState';
+import { httpPost } from './httpClient';
+import Log from './log';
 
 const CREDENTIALS_KEY = 'leek-fund.xuangubao.credentials';
 const CACHE_DURATION = 1000 * 60 * 60 * 24;
@@ -78,20 +79,21 @@ async function fetchToken(requestGeneration: number): Promise<string | null> {
     if (!raw || requestGeneration !== generation) return null;
     const credentials = JSON.parse(raw);
     if (typeof credentials.mobile !== 'string' || !credentials.mobile || typeof credentials.password !== 'string' || !credentials.password) return null;
-    const response = await axios.post('https://stark-api.xuangubao.com.cn/apiv1/user/sign_in/sign_in_with_password', {
+    // 登录失败不重试：httpClient provider 'xgb-auth' 关闭自动重试，避免重复提交凭据。
+    const response = await httpPost('https://stark-api.xuangubao.com.cn/apiv1/user/sign_in/sign_in_with_password', {
       mobile: credentials.mobile,
       password: credentials.password,
-    }, { timeout: 15000 });
+    }, { provider: 'xgb-auth', timeout: 15000, retry: false });
     if (requestGeneration !== generation) return null;
     if (response.data?.code === 20000 && typeof response.data?.data?.token === 'string' && response.data.data.token) {
       cachedToken = response.data.data.token;
       lastFetchTime = Date.now();
       return cachedToken;
     }
-    console.error('选股宝登录失败，请检查账号配置。');
+    Log.error('选股宝登录失败，请检查账号配置。');
   } catch {
     // Axios errors can include request bodies and credentials; never log the error object.
-    console.error('选股宝登录失败，请检查网络或安全存储中的账号配置。');
+    Log.error('选股宝登录失败，请检查网络或安全存储中的账号配置。');
   }
   return null;
 }

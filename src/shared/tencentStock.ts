@@ -1,4 +1,4 @@
-import Axios from 'axios';
+import { httpGet } from './httpClient';
 import Log from './log';
 import { decode } from 'iconv-lite';
 
@@ -6,7 +6,8 @@ const searchUrl = 'https://proxy.finance.qq.com/ifzqgtimg/appstock/smartbox/sear
 const stockDataUrl = 'https://qt.gtimg.cn/q=';
 export const searchStockList = async (keyword: string) => {
   Log.info('searchStockList keyword: ', keyword);
-  const stockResponse = await Axios.get(searchUrl, {
+  const stockResponse = await httpGet(searchUrl, {
+    provider: 'tencent',
     params: {
       q: keyword,
     },
@@ -28,7 +29,8 @@ export const searchStockList = async (keyword: string) => {
 
 export const getTencentHKStockData = async (codes: string[]) => {
   // Log.info('before getStockData codes: ', codes);
-  const stockDataResponse = await Axios.get(stockDataUrl, {
+  const stockDataResponse = await httpGet(stockDataUrl, {
+    provider: 'tencent',
     timeout: 8000,
     responseType: 'arraybuffer',
     params: {

@@ -12,7 +12,7 @@ function load(file, mocks, extra = {}) {
   }).outputText, { exports, require: id => {
     if (!(id in mocks)) throw Error('Unexpected dependency ' + id);
     return mocks[id];
-  }, console: { log() {}, error() {} }, Date, AbortController, ...extra }, { filename: file });
+  }, console: { log() {}, error() {} }, Date, URL, AbortController, ...extra }, { filename: file });
   return exports;
 }
 const deferred = () => {
@@ -22,6 +22,10 @@ const deferred = () => {
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const aiKeys = load('src/shared/aiKeys.ts', {});
+const aiEndpoint = load('src/shared/aiEndpoint.ts', {});
+const aiSecrets = load('src/shared/aiSecrets.ts', { './aiKeys': aiKeys });
+const aiSecretStore = { saveAiApiKeys: async () => false };
+const aiLog = { default: { info() {}, warn() {}, error() {}, debug() {} } };
 const dailyHistory = load('src/shared/dailyHistory.ts', {});
 class CaptureDate extends Date {
   constructor(...args) { super(...(args.length ? args : ['2026-12-02T08:00:00Z'])); }
@@ -39,11 +43,12 @@ function fixture() {
       } } };
     }
   }
-  const axiosMock = { CancelToken: axios.CancelToken, get: (_url, options) => {
+  const aiClient = load('src/service/aiClient.ts', { openai: { default: Model }, '../shared/aiKeys': aiKeys, '../shared/aiEndpoint': aiEndpoint, '../shared/aiSecrets': aiSecrets });
+  const axiosMock = { get: (_url, options) => {
     const gate = deferred(); quotes.push({ ...gate, options }); return gate.promise;
   } };
   const researchData = load('src/service/researchData.ts', {
-    axios: { default: axiosMock }, '../globalState': { default: {} },
+    axios: { default: axiosMock }, '../shared/httpClient': { httpGet: (url, options) => axiosMock.get(url, options) }, '../globalState': { default: {} },
     './marketData': { fetchMarketJSON: async () => undefined }, './stockInformation': {},
     '../shared/stockInformation': {}, '../shared/dailyHistory': dailyHistory,
   }, { Date: CaptureDate });
@@ -55,8 +60,13 @@ function fixture() {
       showWarningMessage: message => notices.push(message), showErrorMessage: message => notices.push(message),
     } },
     openai: { default: Model },
+    '../../service/aiClient': aiClient,
     '../../service/researchData': researchData,
     '../../shared/aiKeys': aiKeys,
+    '../../shared/aiEndpoint': aiEndpoint,
+    '../../shared/aiSecrets': aiSecrets,
+    '../../service/aiSecretStore': aiSecretStore,
+    '../../shared/log': aiLog,
     '../jiuyangongshe-news': { fetchJYGNewsByCode: async () => [] },
   }, {
     setTimeout: (run, delay) => { timers.set(++sequence, { run, delay }); return sequence; },
@@ -143,7 +153,7 @@ test('stock analysis locks before context loading, releases on completion, and a
   const again = service.send_ai_stock_analysis(stock);
   await flush(); assert.equal(quotes.length, 2);
   service.dispose();
-  assert(quotes[1].options.cancelToken.reason, 'closing during context collection cancels its HTTP request');
+  assert(quotes[1].options.signal.aborted, 'closing during context collection cancels its HTTP request');
   quotes[1].resolve({ data: 'late prices' });
   assert.equal(await again, '');
   assert.equal(calls.length, 1, 'disposed context loading cannot start a model call');
@@ -198,13 +208,17 @@ test('the installed OpenAI SDK aborts a real local HTTP request when its window 
   let service, deadline;
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const realAiClient = load('src/service/aiClient.ts', { openai: { default: require('openai').default }, '../shared/aiKeys': aiKeys, '../shared/aiEndpoint': aiEndpoint, '../shared/aiSecrets': aiSecrets });
     const { AiService } = load('src/webview/leek-center/ai-service.ts', {
       vscode: { workspace: { getConfiguration: () => ({ get: () => ({
         apiKey: 'local-test-key', model: 'local-test', baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
       }) }) } },
       openai: { default: require('openai').default }, axios: {},
+      '../../service/aiClient': realAiClient,
       '../../service/researchData': { ResearchData: class {} },
       '../../shared/aiKeys': aiKeys, '../jiuyangongshe-news': {},
+      '../../shared/aiEndpoint': aiEndpoint, '../../shared/aiSecrets': aiSecrets, '../../service/aiSecretStore': aiSecretStore,
+      '../../shared/log': aiLog,
     }, { setTimeout, clearTimeout });
     service = new AiService({ postMessage: message => sent.push(message) }, {});
     const watchdog = new Promise((_, reject) => { deadline = setTimeout(() => reject(Error('Local SDK cancellation timed out')), 5000); });

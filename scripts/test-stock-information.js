@@ -56,12 +56,12 @@ test('cache and coalescing are shared; cancelling one consumer preserves the oth
   assert.equal(calls, 1);
 });
 test('last consumer cancellation reaches Axios; late replies never populate cache', async () => {
-  let resolve, token;
-  const service = new StockInformationService(config => { token = config.cancelToken; return new Promise(done => { resolve = done; }); }, 0);
+  let resolve, requestSignal;
+  const service = new StockInformationService(config => { requestSignal = config.signal; return new Promise(done => { resolve = done; }); }, 0);
   const controller = new AbortController();
   const result = service.query('sh600519', 'news', 1, controller.signal);
   const rejection = assert.rejects(result, /取消/); await tick(); controller.abort(); await rejection;
-  assert(token.reason); resolve({ data: news([article()]) }); await tick();
+  assert(requestSignal.aborted); resolve({ data: news([article()]) }); await tick();
   assert.equal(service.cache.size, 0);
 });
 test('refresh bypasses cache; upstream failure returns explicitly stale data and preserves original time', async () => {

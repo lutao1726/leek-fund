@@ -2,7 +2,8 @@ import { commands, window, workspace } from 'vscode';
 import { binanceQuotes } from '../explorer/binanceQuotes';
 import globalState from '../globalState';
 import { addPosition, calculatePortfolio, importPortfolio, Position, PositionMap, readPositions, validatePosition } from '../shared/portfolio';
-import { events, formatDate } from '../shared/utils';
+import { formatDate } from '../shared/utils';
+import { events } from '../shared/events';
 import StockService from '../explorer/stockService';
 import { LeekFundConfig } from '../shared/leekConfig';
 

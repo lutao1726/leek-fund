@@ -1,7 +1,7 @@
-import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { events } from './events';
 import { QuickPickItem, window } from 'vscode';
 import globalState from '../globalState';
 import { LeekFundConfig } from './leekConfig';
@@ -9,6 +9,7 @@ import { LeekTreeItem } from './leekTreeItem';
 import { SortType, StockCategory } from './typed';
 import momentTz = require('moment-timezone');
 import { sortQuotes } from './watchlist';
+import Log from './log';
 
 const stockTimes = allStockTimes();
 
@@ -451,12 +452,56 @@ function isRemoteLink(link: string) {
   return /^(https?|vscode-webview-resource|javascript):/.test(link);
 }
 
+function webviewNonce(): string {
+  return require('crypto').randomBytes(16).toString('base64');
+}
+
+/**
+ * 为 leek-center 的 HTML 注入 CSP：
+ * - 脚本全部要求 nonce；strict-dynamic 允许受信任脚本加载 webpack 分包；
+ * - 样式允许内联（React/antd 运行时写入 style 属性）与 Webview 资源；
+ * - 图片/字体允许 Webview 资源、远程 https/http 与 data/blob；
+ * - connect-src 仅保留「牛熊风向标」直接请求的东财两个域名；
+ * - frame-src 仅保留数据中心 iframe、学习站点、本地东财代理与 Webview 自身。
+ */
+function applyLeekCenterCsp(html: string, webview: vscode.Webview): string {
+  const nonce = webviewNonce();
+  const source = webview.cspSource || "'self'";
+  const csp = [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}' 'strict-dynamic' ${source}`,
+    `style-src ${source} 'unsafe-inline'`,
+    `img-src ${source} https: http: data: blob:`,
+    `font-src ${source} data:`,
+    `connect-src https://emdatah5.eastmoney.com https://push2.eastmoney.com`,
+    `frame-src https://datapc.eastmoney.com http://datapc.eastmoney.com https://eminfo.eastmoney.com https://quote.eastmoney.com http://quote.eastmoney.com https://view.le5le.com https://zhouqinglong520.github.io http://localhost:* http://127.0.0.1:* ${source}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+  const withNonce = html.replace(/<script\b([^>]*)>/gi, (tag, attrs) => {
+    if (/\bnonce\s*=/i.test(attrs)) return tag;
+    return `<script nonce="${nonce}"${attrs}>`;
+  });
+  return withNonce.replace('</head>', `<meta http-equiv="Content-Security-Policy" content="${csp}"></head>`);
+}
+
+/**
+ * 在已经由 getTemplateFileContent 注入 nonce 的 leek-center 页面里追加一段内联脚本。
+ * 用于各入口注入 initialRoute / stockWindVaneUrl 等运行时参数。
+ */
+export function injectWebviewInlineScript(html: string, script: string): string {
+  const match = /<script\b[^>]*\bnonce="([^"]+)"/i.exec(html);
+  const nonceAttr = match ? ` nonce="${match[1]}"` : '';
+  return html.replace('</head>', `<script${nonceAttr}>${script}</script></head>`);
+}
+
 export function formatHTMLWebviewResourcesUrl(
   html: string,
   conversionUrlFn: (link: string) => string
 ) {
   if (!html || typeof html !== 'string') {
-    console.error('formatHTMLWebviewResourcesUrl: html is not a valid string', typeof html);
+    Log.error('formatHTMLWebviewResourcesUrl: html is not a valid string', typeof html);
     return html || '';
   }
 
@@ -476,7 +521,7 @@ export function formatHTMLWebviewResourcesUrl(
           origin.replace(link, resourceLink) +
           html.substring(matcher.index + originLen);
       } catch (err) {
-        console.error('formatHTMLWebviewResourcesUrl: replace error', err);
+        Log.error('formatHTMLWebviewResourcesUrl: replace error', err);
       }
     }
     matcher = LinkRegexp.exec(html);
@@ -484,13 +529,13 @@ export function formatHTMLWebviewResourcesUrl(
   return html;
 }
 
-export function getTemplateFileContent(tplPaths: string | string[], webview: vscode.Webview) {
+export function getTemplateFileContent(tplPaths: string | string[], webview: vscode.Webview, injectCsp = true) {
   if (!Array.isArray(tplPaths)) {
     tplPaths = [tplPaths];
   }
 
   if (!globalState || !globalState.context) {
-    console.error('getTemplateFileContent: globalState.context is not initialized');
+    Log.error('getTemplateFileContent: globalState.context is not initialized');
     return '<html><body><h1>Error: Extension context not initialized</h1></body></html>';
   }
 
@@ -506,11 +551,12 @@ export function getTemplateFileContent(tplPaths: string | string[], webview: vsc
     });
     if (tplPaths.join('/') === 'leek-center/build/index.html') {
       const root = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'template', 'leek-center', 'build')).toString() + '/';
-      return result.replace('</head>', '<script>window.leekCenterPublicPath = ' + JSON.stringify(root) + ';</script></head>');
+      const secured = injectCsp ? applyLeekCenterCsp(result, webview) : result;
+      return injectWebviewInlineScript(secured, 'window.leekCenterPublicPath = ' + JSON.stringify(root) + ';');
     }
     return result;
   } catch (error) {
-    console.error('getTemplateFileContent: failed to read template file', error);
+    Log.error('getTemplateFileContent: failed to read template file', error);
     return `<html><body><h1>Error loading template</h1><p>${error instanceof Error ? error.message : String(error)}</p><p>Template path: ${tplPaths.join('/')}</p></body></html>`;
   }
 }
@@ -519,7 +565,8 @@ export function multi1000(n: number) {
   return Math.ceil(n * 1000);
 }
 
-export const events = new EventEmitter();
+// 事件总线迁移到 shared/events.ts；此处再导出以兼容既有 `from '../shared/utils'` 导入。
+export { events };
 
 export function formatLabelString(str: string, params: Record<string, any>) {
   try {

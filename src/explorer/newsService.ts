@@ -1,7 +1,8 @@
 import { requestLimit, sharePending, resilientRead } from '../shared/requestLimit';
-import Axios, { CancelToken } from 'axios';
+import Axios from 'axios';
 import { TreeItem, Uri, window, commands } from 'vscode';
 import { LeekFundConfig } from '../shared/leekConfig';
+import { getXueqiuCookie } from '../shared/aiSecrets';
 import { defaultXueQiuHeaders, getXueQiuToken } from '../shared/xueqiu-helper';
 
 export class NewsTreeItem extends TreeItem { }
@@ -28,14 +29,14 @@ export class NewsService {
   private warned = false;
 
   get headers() {
-    const configured = String(LeekFundConfig.getConfig('leek-fund.xueqiuCookie', '') || '').trim();
+    const configured = getXueqiuCookie(LeekFundConfig.getConfig('leek-fund.xueqiuCookie', ''));
     return { ...defaultXueQiuHeaders, Accept: 'application/json, text/plain, */*',
       Referer: 'https://xueqiu.com/', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors',
       'Sec-Fetch-Site': 'same-origin', Cookie: configured || this.cookies };
   }
 
   async init() {
-    if (LeekFundConfig.getConfig('leek-fund.xueqiuCookie', '') || Date.now() - this.initializedAt < 60000) return;
+    if (getXueqiuCookie(LeekFundConfig.getConfig('leek-fund.xueqiuCookie', '')) || Date.now() - this.initializedAt < 60000) return;
     if (!this.initializing) {
       this.initializing = (async () => {
         try { this.cookies = await getXueQiuToken(); }
@@ -68,10 +69,10 @@ export class NewsService {
     }
   }
 
-  private async timeline(id: string, cancelToken?: CancelToken): Promise<any[]> {
+  private async timeline(id: string, signal?: AbortSignal): Promise<any[]> {
     await this.init();
     const response = await Axios.get('https://xueqiu.com/v4/statuses/user_timeline.json', {
-      cancelToken, params: { page: 1, user_id: id }, headers: this.headers, timeout: 15000,
+      signal, params: { page: 1, user_id: id }, headers: this.headers, timeout: 15000,
     });
     this.validateResponse(response);
     if (!Array.isArray(response.data.statuses) || response.data.statuses.length > 200) {
@@ -155,11 +156,11 @@ export class NewsService {
   }
 
   /** Archive callers must distinguish an empty timeline from an upstream failure. */
-  async getNewsDataStrict(userId: string, cancelToken?: CancelToken): Promise<any[]> {
+  async getNewsDataStrict(userId: string, signal?: AbortSignal): Promise<any[]> {
     const id = normalizeXueQiuUserId(userId);
     if (!id) throw new Error('雪球作者编号无效');
     try {
-      return await this.timeline(id, cancelToken);
+      return await this.timeline(id, signal);
     } catch (error) { throw new Error(this.failure(error)); }
   }
 }

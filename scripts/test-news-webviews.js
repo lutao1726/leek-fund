@@ -14,7 +14,7 @@ function load(file, mocks, globals = {}) {
     exports, require: id => {
       if (!(id in mocks)) throw Error('Unexpected dependency ' + id);
       return mocks[id];
-    }, console: { log() {}, error() {}, warn() {} }, Date, ...globals,
+    }, console: { log() {}, error() {}, warn() {} }, Date, AbortController, ...globals,
   }, { filename: file });
   return exports;
 }
@@ -34,9 +34,9 @@ function panel() {
 }
 const requests = [];
 const { FlashNewsService } = load('src/webview/leek-center/flash-news-service.ts', {
-  axios: { default: { CancelToken: axios.CancelToken, get: (_url, options) => new Promise(resolve => {
+  '../../shared/httpClient': { httpGet: (_url, options) => new Promise(resolve => {
     requests.push({ options, resolve });
-  }) } },
+  }) },
   '../../shared/xgbAuth': { getXuanGuBaoIvankaToken: async () => null },
 });
 const reply = { data: { code: 20000, data: { messages: [], next_cursor: '' } } };
@@ -58,6 +58,7 @@ async function centerLifecycle() {
     './impl/Jin10FlushService': { default: Provider },
     './impl/XuanGuBaoFLushServices': { default: Provider },
     './impl/ClsFlushService': { default: Provider }, events: { EventEmitter },
+    '../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
   }).default;
   const FlashView = load('src/webview/leek-center/flash-news-view.ts', {
     '../../output/flash-news/FlashNewsDaemon': { default: Daemon },
@@ -71,7 +72,10 @@ async function centerLifecycle() {
     vscode: { commands: {}, ViewColumn: { One: 1 } },
     '../globalState': { default: { isDevelopment: false, stocksRemind: {} } },
     '../shared/leekConfig': { LeekFundConfig: { getConfig: (_key, fallback) => fallback } },
-    '../shared/utils': { events: bus, getTemplateFileContent: () => '<html><head></head></html>' },
+    '../shared/utils': { getTemplateFileContent: () => '<html><head></head></html>', injectWebviewInlineScript: (html, script) => html.replace('</head>', `<script>${script}</script></head>`) },
+    '../shared/events': { events: bus },
+    '../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
+    '../shared/httpClient': { httpGet: async () => ({ data: '' }) },
     './leek-center/ai-service': { AiService: AiStub },
     './leek-center/flash-news-service': { FlashNewsService },
     './leek-center/flash-news-view': { default: FlashView },
@@ -115,7 +119,7 @@ async function centerLifecycle() {
   assert.equal(aiServices[0].disposed, 1, 'center disposal also aborts its AI service');
   assert.equal(daemon.depServers.size, 0);
   assert(providers.every(provider => provider.stopped), 'closing the final subscriber stops all providers');
-  assert(active.every(item => item.options.cancelToken.reason), 'center disposal cancels snapshot requests');
+  assert(active.every(item => item.options.signal.aborted), 'center disposal cancels snapshot requests');
   active.forEach(item => item.resolve(reply)); await flush();
   assert.equal(first.sent.filter(item => item.command === 'newsData').length, 0);
   assert(bus.eventNames().every(name => bus.listenerCount(name) === 0), 'panel close releases global event listeners');
@@ -138,11 +142,13 @@ async function standaloneLifecycle() {
   const view = load('src/webview/xuangubao-news.ts', {
     vscode: { ViewColumn: { One: 1 } },
     './ReusedWebviewPanel': { default: { create: () => { const next = panel(); panels.push(next); return next; } } },
-    '../shared/utils': { getTemplateFileContent: () => '<head></head>' },
+    '../shared/utils': { getTemplateFileContent: () => '<head></head>', injectWebviewInlineScript: (html, script) => html.replace('</head>', `<script>${script}</script></head>`) },
     './leek-center/flash-news-service': { FlashNewsService },
     './leek-center/ai-service': { AiService: AiStub },
     openai: { default: class {} },
     '../shared/aiKeys': {}, './jiuyangongshe-news': {}, axios: {},
+    '../shared/aiEndpoint': { validateAiBaseUrl: value => typeof value === 'string' && value.trim() ? { ok: true, baseUrl: value.trim() } : { ok: false, reason: 'missing' } },
+    '../service/aiSecretStore': { saveAiApiKeys: async () => false },
   }).XuanGuBaoNewsView.getInstance();
   requests.length = 0;
   view.show();
@@ -159,7 +165,7 @@ async function standaloneLifecycle() {
   assert.equal(requests.length, 2, 'standalone refresh uses the same request coalescing');
   first.close();
   assert.equal(aiServices[0].disposed, 1);
-  assert(requests.every(item => item.options.cancelToken.reason));
+  assert(requests.every(item => item.options.signal.aborted));
   view.show();
   const second = panels[1];
   assert.equal(aiServices.length, 2, 'reopening creates a new AI service scope');
@@ -175,8 +181,8 @@ async function standaloneLifecycle() {
 
 async function timelineLifecycle() {
   const view = panel(), pending = [], timers = new Set();
-  const service = { getNewsDataStrict: (id, token) => new Promise((resolve, reject) =>
-    pending.push({ id, token, resolve, reject })) };
+  const service = { getNewsDataStrict: (id, signal) => new Promise((resolve, reject) =>
+    pending.push({ id, signal, resolve, reject })) };
   const open = load('src/webview/news.ts', {
     axios: { default: axios }, '../shared/authorReview': load('src/shared/authorReview.ts', {}), vscode: { ViewColumn: { One: 1 } },
     '../globalState': { default: { newsIntervalTime: 20000 } },
@@ -197,7 +203,7 @@ async function timelineLifecycle() {
   }
   open(service, '1', 'A');
   open(service, '2', 'B');
-  assert(pending[0].token.reason);
+  assert(pending[0].signal.aborted);
   assert.equal(timers.size, 0);
   const row = { id: 3, user: { id: 2, screen_name: '<b>B</b>' },
     description: '<p>正文&amp;内容</p><script>bad()</script>', source: '<iframe>' };
@@ -228,7 +234,7 @@ async function timelineLifecycle() {
   assert(empty.includes('暂无动态') && !empty.includes('正文&amp;内容'));
   tick();
   view.close();
-  assert(pending[4].token.reason);
+  assert(pending[4].signal.aborted);
   pending[4].resolve([row]);
   await flush();
   assert.equal(view.webview.html, empty);

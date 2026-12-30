@@ -1,6 +1,6 @@
 import { window, ViewColumn, WebviewPanel, WebviewPanelOptions, WebviewOptions } from 'vscode';
-import globalState from '../globalState';
 import { registerStockDashboardService } from './leek-center/stock-dashboard-service';
+import Log from '../shared/log';
 
 module ReusedWebviewPanel {
   const webviewPanelsPool: Map<string, WebviewPanel> = new Map(); // webviewPanel池
@@ -32,13 +32,7 @@ module ReusedWebviewPanel {
     newPanel.onDidDispose(() => webviewPanelsPool.delete(viewType));
     webviewPanelsPool.set(viewType, newPanel);
 
-    console.log('webviewPanelsPool.size:', webviewPanelsPool.size);
-
-    try {
-      globalState.telemetry.sendEvent(viewType, { title });
-    } catch (err) {
-      console.error(err);
-    }
+    Log.info('webviewPanelsPool.size:', webviewPanelsPool.size);
 
     return newPanel;
   }

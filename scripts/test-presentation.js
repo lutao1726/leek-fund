@@ -29,7 +29,7 @@ test('sidebar preferences persist through the presentation bridge and reject inv
       getConfig: (key, fallback) => config[key] ?? fallback,
       setConfig: async (key, value) => { config[key] = value; writes.push(key); },
     } },
-    '../../shared/presentation': display, '../../shared/utils': { events: bus },
+    '../../shared/presentation': display, '../../shared/utils': { events: bus }, '../../shared/events': { events: bus },
     '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
     '../../shared/xgbAuth': { xuanGuBaoAccountStatus: async () => ({ configured: false }) },
     '../../shared/jin10Auth': { jin10AccountStatus: async () => ({ configured: false }) },
@@ -52,7 +52,7 @@ test('account bridge returns status only and keeps account writes separate from 
   const sent = []; let receive; let account; let configured = false;
   const { registerPresentationBridge } = load('src/webview/leek-center/presentation-service.ts', {
     '../../shared/leekConfig': { LeekFundConfig: { getConfig: (_key, fallback) => fallback, setConfig: () => { throw new Error('must not write display settings'); } } },
-    '../../shared/presentation': display, '../../shared/utils': { events: new EventEmitter() },
+    '../../shared/presentation': display, '../../shared/utils': { events: new EventEmitter() }, '../../shared/events': { events: new EventEmitter() },
     '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
     '../../shared/jin10Auth': { jin10AccountStatus: async () => ({ configured: false }) },
     '../../service/jin10Flash': {},
@@ -95,7 +95,7 @@ test('Jin10 saves the token separately from testing the connection and returns o
   const { registerPresentationBridge } = load('src/webview/leek-center/presentation-service.ts', {
     '../../shared/leekConfig': { LeekFundConfig: { getConfig: (_key, fallback) => fallback } },
     '../../shared/presentation': display,
-    '../../shared/utils': { events: new EventEmitter() },
+    '../../shared/utils': { events: new EventEmitter() }, '../../shared/events': { events: new EventEmitter() },
     '../../service/webhook': { webhook: { status: async () => ({ enabled: false, targets: [] }) } },
     '../../shared/xgbAuth': { xuanGuBaoAccountStatus: async () => ({ configured: false }) },
     '../../shared/jin10Auth': auth,
@@ -196,30 +196,30 @@ test('CLS deduplicates telegraphs and gives each polling request an independent 
   let response = () => Promise.resolve({ data: { errno: 0, data: { roll_data: rows } } });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const { default: ClsFlushService } = load('src/output/flash-news/impl/ClsFlushService.ts', {
-    axios: { default: {
-      CancelToken: { source: () => {
-        const token = {};
-        return { token, cancel: () => cancelled.push(token) };
-      } },
-      get: (_url, options) => { fetches.push(options); return response(); },
+    '../../../shared/httpClient': { httpGet: (_url, options) => {
+      fetches.push(options);
+      options.signal?.addEventListener('abort', () => cancelled.push(options.signal), { once: true });
+      return response();
     } },
     '../../../shared/presentation': display,
+    '../../../shared/log': { default: { info() {}, warn() {}, error() {}, debug() {} } },
     '../../../shared/utils': { formatDateTime: date => date.toISOString() },
     '../NewsFlushServiceAbstractClass': require('../src/output/flash-news/NewsFlushServiceAbstractClass.ts'),
   }, {
+    AbortController,
     setTimeout: run => { pending.push(run); return run; },
     clearTimeout: run => { const index = pending.indexOf(run); if (index >= 0) pending.splice(index, 1); },
   });
   const service = new ClsFlushService({ print: (content, source) => published.push(display.normalizeNews(content, source)) });
   await flush();
-  assert.ok(fetches[0].cancelToken);
+  assert.ok(fetches[0].signal instanceof AbortSignal);
   assert.deepEqual(published.map(item => item.id), ['cls:31', 'cls:32']);
   assert.equal(published[1].time, 1700000001000);
   assert.match(published[1].text, /电报正文\nhttps:\/\/www\.cls\.cn\/detail\/32/);
   pending.shift()();
   await flush();
   assert.equal(published.length, 2);
-  assert.notEqual(fetches[0].cancelToken, fetches[1].cancelToken, 'polling does not accumulate cancellation handlers on a shared token');
+  assert.notEqual(fetches[0].signal, fetches[1].signal, 'polling does not accumulate cancellation handlers on a shared signal');
   const obsoletePoll = pending[0];
   service.destroy();
   assert.equal(cancelled.length, 0, 'completed requests are released before destruction');
@@ -232,10 +232,10 @@ test('CLS deduplicates telegraphs and gives each polling request an independent 
   response = () => new Promise(resolve => { complete = resolve; });
   const active = new ClsFlushService({ print: (content, source) => published.push(display.normalizeNews(content, source)) });
   assert.equal(fetches.length, 3);
-  assert.notEqual(fetches[2].cancelToken, fetches[1].cancelToken);
+  assert.notEqual(fetches[2].signal, fetches[1].signal);
   active.destroy();
   active.destroy();
-  assert.deepEqual(cancelled, [fetches[2].cancelToken], 'destruction cancels the in-flight request once');
+  assert.deepEqual(cancelled, [fetches[2].signal], 'destruction cancels the in-flight request once');
   complete({ data: { errno: 0, data: { roll_data: [{ id: 34, ctime: 1700000002, content: 'late' }] } } });
   await flush();
   assert.equal(published.length, 2, 'late responses cannot publish after destruction');
@@ -266,8 +266,8 @@ test('HTTP success without a successful provider response is not treated as deli
 function sender() {
   const config = { enabled: false }; const secrets = new Map(); const calls = []; const warnings = [];
   let reply = () => Promise.resolve({ data: { errcode: 0, code: 0 } });
-  const axios = { post: (...args) => { calls.push(args); return reply(...args); }, CancelToken: { source: () => ({ token: {}, cancel() {} }) } };
-  const { WebhookService } = load('src/service/webhook.ts', { axios: { default: axios }, vscode: { window: { showWarningMessage: text => warnings.push(text) } }, '../shared/leekConfig': { LeekFundConfig: { getConfig: () => config.enabled } }, '../shared/webhook': hooks });
+  const axios = { post: (...args) => { calls.push(args); return reply(...args); } };
+  const { WebhookService } = load('src/service/webhook.ts', { '../shared/httpClient': { httpPost: (...args) => axios.post(...args) }, vscode: { window: { showWarningMessage: text => warnings.push(text) } }, '../shared/leekConfig': { LeekFundConfig: { getConfig: () => config.enabled } }, '../shared/webhook': hooks }, { AbortController });
   const service = new WebhookService(0);
   service.initialize({ secrets: { get: async key => secrets.get(key), store: async (key, value) => secrets.set(key, value), delete: async key => secrets.delete(key) } });
   return { service, config, calls, warnings, secrets, reply: value => { reply = value; } };
@@ -303,7 +303,7 @@ function newsFixture() {
   const bus = new EventEmitter(); let enabled = true; let consumer; let releases = 0;
   const disposables = []; const listeners = {}; const sent = [];
   const view = { visible: true, webview: { html: '', options: {}, onDidReceiveMessage: fn => { listeners.message = fn; return { dispose() {} }; }, postMessage: value => sent.push(value) }, onDidChangeVisibility: fn => { listeners.visible = fn; return { dispose() {} }; }, onDidDispose: fn => { listeners.dispose = fn; return { dispose() {} }; } };
-  const { NewsPanel } = load('src/webview/newsPanel.ts', { crypto: require('crypto'), '../output/flash-news/FlashNewsDaemon': { default: { registerServer: value => { consumer = value; return () => { releases++; }; } } }, '../shared/leekConfig': { LeekFundConfig: { getConfig: () => enabled } }, '../shared/presentation': display, '../shared/utils': { events: bus } }, { setTimeout: () => 1, clearTimeout() {} });
+  const { NewsPanel } = load('src/webview/newsPanel.ts', { crypto: require('crypto'), '../output/flash-news/FlashNewsDaemon': { default: { registerServer: value => { consumer = value; return () => { releases++; }; } } }, '../shared/leekConfig': { LeekFundConfig: { getConfig: () => enabled } }, '../shared/presentation': display, '../shared/utils': { events: bus }, '../shared/events': { events: bus } }, { setTimeout: () => 1, clearTimeout() {} });
   const panel = new NewsPanel(); panel.resolveWebviewView(view);
   return { panel, view, sent, bus, push: (content, source) => consumer.print(content, source), message: data => listeners.message({ command: 'newsPanel', data }), visibility: value => { view.visible = value; listeners.visible(); }, releases: () => releases, disable: () => { enabled = false; bus.emit('onDidChangeConfiguration'); } };
 }
@@ -373,7 +373,7 @@ test('status bar respects selected order, omits unavailable quotes, supports eig
     '../globalState': { default: { labelFormat: { statusBarLabelFormat: '${name}' } } },
     '../shared/constant': { DEFAULT_LABEL_FORMAT: { statusBarLabelFormat: '${name}' } },
     '../shared/leekConfig': { LeekFundConfig: { getConfig: (key, fallback) => config[key] ?? fallback } },
-    '../shared/utils': { events: bus, formatLabelString: (template, data) => data.name },
+    '../shared/utils': { formatLabelString: (template, data) => data.name }, '../shared/events': { events: bus },
   });
   const quotes = Array.from({ length: 8 }, (_, i) => ({ info: { code: 'sh' + i, name: 'stock' + i, percent: '0' } }));
   const status = new StatusBar({ stockList: quotes.reverse() });
@@ -406,7 +406,7 @@ test('Blame draws only enabled holdings, rotates cached quotes, provides clickab
   const quotes = ['a', 'b', 'c'].map(code => ({ info: { code, name: code, price: '100', percent: '1' } }));
   const { BlameQuotes } = load('src/service/blame.ts', {
     vscode, '../shared/leekConfig': { LeekFundConfig: { getConfig: (key, fallback) => config[key.replace('leek-fund.', '')] ?? fallback } },
-    '../shared/utils': { events: bus }, './portfolio': { portfolio: { read: () => { positionReads++; return [{ code: 'a' }, { code: 'b' }, { code: 'c', isSellOut: true }]; } } }, '../shared/presentation': display,
+    '../shared/events': { events: bus }, './portfolio': { portfolio: { read: () => { positionReads++; return [{ code: 'a' }, { code: 'b' }, { code: 'c', isSellOut: true }]; } } }, '../shared/presentation': display,
   }, { setInterval: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearInterval: id => timers.delete(id) });
   const service = new BlameQuotes({ stockList: quotes });
   for (let i = 0; i < 100; i++) select({ textEditor: editor });
@@ -443,7 +443,7 @@ test('chart boss mode persists toggles, accepts host updates and installs only o
   const { JSDOM } = require('../template-packages/leek-center/node_modules/jsdom');
   const bus = new EventEmitter(); let receive, dispose; const sent = []; const changes = [];
   const panel = { webview: { html: '<html><body><img src="chart.png"></body></html>', onDidReceiveMessage: fn => { receive = fn; return { dispose() {} }; }, postMessage: value => sent.push(value) }, onDidDispose: fn => { dispose = fn; } };
-  const { installBossMode } = load('src/webview/bossMode.ts', { '../shared/leekConfig': { LeekFundConfig: { getConfig: () => true, setConfig: async (key, value) => changes.push([key, value]) } }, '../shared/utils': { events: bus } });
+  const { installBossMode } = load('src/webview/bossMode.ts', { '../shared/leekConfig': { LeekFundConfig: { getConfig: () => true, setConfig: async (key, value) => changes.push([key, value]) } }, '../shared/events': { events: bus } });
   installBossMode(panel); installBossMode(panel);
   const dom = new JSDOM(panel.webview.html, { runScripts: 'outside-only' });
   const posts = []; dom.window.acquireVsCodeApi = () => ({ postMessage: value => posts.push(value) });

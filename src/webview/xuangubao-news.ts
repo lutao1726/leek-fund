@@ -1,10 +1,8 @@
-import { ViewColumn, WebviewPanel, workspace, window } from 'vscode';
+import { ViewColumn, WebviewPanel, window } from 'vscode';
 import ReusedWebviewPanel from './ReusedWebviewPanel';
-import { getTemplateFileContent } from '../shared/utils';
+import { getTemplateFileContent, injectWebviewInlineScript } from '../shared/utils';
 import { FlashNewsService } from './leek-center/flash-news-service';
 import { AiService } from './leek-center/ai-service';
-
-type AiConfig = { apiKey: string; baseUrl: string; model: string };
 
 export class XuanGuBaoNewsView {
   private static instance: XuanGuBaoNewsView;
@@ -31,17 +29,6 @@ export class XuanGuBaoNewsView {
 
   send_ai_stock_analysis(target: any): Promise<string> {
     return this.getAiService().send_ai_stock_analysis(target);
-  }
-
-  getAiConfig(): AiConfig {
-    return workspace.getConfiguration().get('leek-fund.aiConfig', { apiKey: '', baseUrl: '', model: '' });
-  }
-
-  updateAiConfig(aiConfig: AiConfig, cb?: Function) {
-    workspace.getConfiguration().update('leek-fund.aiConfig', aiConfig, true).then(() => {
-      window.showInformationMessage('AI 配置已更新');
-      if (typeof cb === 'function') cb(aiConfig);
-    }, () => { window.showErrorMessage('AI 配置保存失败，请重试'); });
   }
 
   public show() {
@@ -85,6 +72,6 @@ export class XuanGuBaoNewsView {
       }
     });
     const html = getTemplateFileContent(['leek-center', 'build', 'index.html'], panel.webview);
-    panel.webview.html = html.replace('<head>', "<head><script>window.initialRoute = '/data-center/xuangubao-news';</script>");
+    panel.webview.html = injectWebviewInlineScript(html, "window.initialRoute = '/data-center/xuangubao-news';");
   }
 }

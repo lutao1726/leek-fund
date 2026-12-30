@@ -2,7 +2,7 @@
 
 import { StatusBarAlignment, StatusBarItem, window } from 'vscode';
 import { LeekFundConfig } from '../shared/leekConfig';
-import { events } from '../shared/utils';
+import { events } from '../shared/events';
 import StockService from '../explorer/stockService';
 import { portfolio } from '../service/portfolio';
 import { DISPLAY_DEFAULTS, renderProfitLabel } from '../shared/presentation';

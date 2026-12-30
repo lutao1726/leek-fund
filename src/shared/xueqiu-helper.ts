@@ -1,10 +1,10 @@
-import Axios from "axios";
+import { httpGet } from './httpClient';
 
 
 export const defaultXueQiuHeaders = {
   Accept:
     'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9',
-  // Axios 0.19 only decompresses gzip/deflate in its Node adapter.
+  // 保持 gzip/deflate 以贴近真实浏览器请求头；Axios 1.x 已原生支持 br，但雪球无需为此改变指纹。
   'Accept-Encoding': 'gzip, deflate',
   'Accept-Language': 'en-US,en;q=0.9',
   'Cache-Control': 'max-age=0',
@@ -21,9 +21,12 @@ export const defaultXueQiuHeaders = {
 
 export async function getXueQiuToken() {
   let cookies = '';
-  const response = await Axios.get(`https://xueqiu.com/`, {
+  // 匿名引导 Cookie 获取：单次尝试即可，失败由调用方提示更新 Cookie。
+  const response = await httpGet(`https://xueqiu.com/`, {
+    provider: 'xueqiu',
     timeout: 15000,
     headers: defaultXueQiuHeaders,
+    retry: false,
   });
   const rawCookies = response.headers['set-cookie'];
   const cookiesHeader = Array.isArray(rawCookies) ? rawCookies : typeof rawCookies === 'string' ? [rawCookies] : [];

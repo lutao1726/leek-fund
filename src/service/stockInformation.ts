@@ -1,4 +1,5 @@
-import axios, { AxiosRequestConfig } from 'axios';
+import type { AxiosRequestConfig } from 'axios';
+import { httpRequest } from '../shared/httpClient';
 import { createHash } from 'crypto';
 import { assertMainlandStock, isMainlandStock, LockupDateRange, LockupScope, upcomingLockupRange, StockInformationItem, StockInformationKind, StockInformationPage, stockInformationUrl } from '../shared/stockInformation';
 import { loadCompanyInformation } from './companyInformation';
@@ -56,7 +57,8 @@ export class StockInformationService {
   private queue: Promise<unknown> = Promise.resolve();
   private exports = new Map<string, { json: string; createdAt: number }>();
 
-  constructor(private transport = (config: AxiosRequestConfig) => axios.request(config), private interval = 350) {}
+  // 个股资料抓取：统一走 httpClient（默认关闭自动重试），保留 8MB 响应上限与可取消请求。
+  constructor(private transport = (config: AxiosRequestConfig) => httpRequest({ ...config, provider: 'stock-information', retry: false }), private interval = 350) {}
 
   private snapshot(value: StockInformationPage): StockInformationPage {
     const copy = { ...value }; delete copy.exportId;
@@ -111,11 +113,8 @@ export class StockInformationService {
   private request(config: AxiosRequestConfig, signal: AbortSignal): Promise<any> {
     const task = this.queue.then(async () => {
       check(signal);
-      const source = axios.CancelToken.source();
-      const abort = () => source.cancel('请求已取消');
-      signal.addEventListener('abort', abort, { once: true });
-      try { return (await this.transport({ ...config, timeout: 12000, maxContentLength: 8 * 1024 * 1024, cancelToken: source.token })).data; }
-      finally { signal.removeEventListener('abort', abort); }
+      try { return (await this.transport({ ...config, timeout: 12000, maxContentLength: 8 * 1024 * 1024, signal })).data; }
+      catch (error) { check(signal); throw error; }
     });
     this.queue = task.catch(() => {}).then(() => new Promise(resolve => setTimeout(resolve, this.interval)));
     return task;
@@ -170,7 +169,7 @@ export class StockInformationService {
     let items: StockInformationItem[], hasMore: boolean;
     if (kind === 'news') {
       const raw = await this.request({ url: 'https://search-api-web.eastmoney.com/search/jsonp',
-        // Axios 0.19 leaves square brackets unescaped; this endpoint rejects them with HTTP 400.
+        // 该接口拒绝未转义的方括号，统一用 URLSearchParams 序列化参数。
         paramsSerializer: params => new URLSearchParams(params).toString(),
         headers: { ...headers, Referer: 'https://so.eastmoney.com/' }, params: { cb: 'jQuery_news', param: JSON.stringify({ uid: '', keyword: code.slice(2),
           type: ['cmsArticleWebOld'], client: 'web', clientType: 'web', clientVersion: 'curr',

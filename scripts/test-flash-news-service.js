@@ -12,7 +12,7 @@ function load(file, mocks, extra = {}) {
     exports, require: id => {
       if (!(id in mocks)) throw Error('Unexpected dependency ' + id);
       return mocks[id];
-    }, console: { error() {}, warn() {} }, ...extra,
+    }, console: { error() {}, warn() {} }, AbortController, ...extra,
   }, { filename: file });
   return exports;
 }
@@ -28,9 +28,9 @@ function fixture() {
   const requests = [], sent = [];
   let authenticate = async () => 'test-only-token';
   const { FlashNewsService } = load('src/webview/leek-center/flash-news-service.ts', {
-    axios: { default: { CancelToken: axios.CancelToken, get: (_url, options) => {
+    '../../shared/httpClient': { httpGet: (_url, options) => {
       const gate = deferred(); requests.push({ ...gate, options }); return gate.promise;
-    } } },
+    } },
     '../../shared/xgbAuth': { getXuanGuBaoIvankaToken: () => authenticate() },
   }, {
     Date: class extends Date {
@@ -50,7 +50,7 @@ test('50 refreshes and an analysis share one authenticated HTTP batch and one pa
   const analysis = service.fetchNewsData();
   await flush();
   assert.equal(requests.length, 2, 'concurrent refreshes must not multiply the two upstream requests');
-  assert(requests.every(item => item.options.timeout === 10000 && item.options.cancelToken));
+  assert(requests.every(item => item.options.timeout === 10000 && item.options.signal instanceof AbortSignal));
   assert.equal(requests[1].options.params.start_time, Date.parse('2026-12-02T00:00:00+08:00') / 1000,
     'the news day follows Shanghai time even when the host uses another timezone');
   requests[0].resolve(snapshot([row(2), null, row(1), row(2), { ...row(3), title: 123 }]));
@@ -108,7 +108,7 @@ test('closing during authentication prevents HTTP work and closing in flight can
   delivery = state.service.getNewsData();
   await flush();
   state.service.dispose(); state.service.dispose();
-  assert(state.requests.every(item => item.options.cancelToken.reason));
+  assert(state.requests.every(item => item.options.signal.aborted));
   state.requests.forEach(item => item.resolve(snapshot([row(1)])));
   await delivery;
   assert.equal(state.sent.length, 0, 'late replies cannot post to a closed page');

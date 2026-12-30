@@ -1,6 +1,5 @@
-import OpenAI from 'openai';
 import { ExtensionContext, Uri, workspace } from 'vscode';
-import { parseAiKeys, requestWithAiKeys } from '../shared/aiKeys';
+import { completeAiChat, resolveAiConnection } from './aiClient';
 import { consensusInstruction } from '../shared/authorConsensus';
 import { AuthorConsensusStore } from './authorConsensusStore';
 export let authorConsensus: AuthorConsensusStore;
@@ -15,13 +14,12 @@ export async function initializeAuthorConsensus(context: ExtensionContext) {
     await workspace.fs.writeFile(temp, Buffer.from(JSON.stringify(data), 'utf8')); await workspace.fs.rename(temp, file, { overwrite: true });
   }, () => {
     const config = workspace.getConfiguration('leek-fund').get<{ apiKey?: string; baseUrl?: string; model?: string }>('aiConfig');
-    const keys = parseAiKeys(config?.apiKey), baseURL = config?.baseUrl?.trim(), model = config?.model?.trim();
-    if (!keys.length || !baseURL || !model) throw new Error('请先配置 AI 的 Base URL、API Key 和模型');
-    return { model, run: async (input, signal) => {
+    const connection = resolveAiConnection(config);
+    return { model: connection.model, run: async (input, signal) => {
       let result;
       try {
-        result = await requestWithAiKeys(keys, apiKey => new OpenAI({ apiKey, baseURL, maxRetries: 0, timeout: 120000 }).chat.completions.create({ model, temperature: 0.2, max_tokens: 6000,
-          messages: [{ role: 'system', content: consensusInstruction }, { role: 'user', content: input }] }, { signal }), signal);
+        result = await completeAiChat(connection, { temperature: 0.2, maxTokens: 6000, timeoutMs: 120000, signal,
+          messages: [{ role: 'system', content: consensusInstruction }, { role: 'user', content: input }] });
       } catch (error) { const status = (error as { status?: number }).status; throw new Error(status ? `观点整理请求失败（HTTP ${status}）` : '观点整理请求失败或超时，请检查模型配置'); }
       const choice = result.choices?.[0], text = choice?.message?.content;
       if (typeof text !== 'string') throw new Error('模型未返回有效文本，请检查接口兼容性');

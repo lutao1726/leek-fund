@@ -1,8 +1,9 @@
 import FlashNewsDaemon from '../FlashNewsDaemon';
 import NewsFlushServiceAbstractClass from '../NewsFlushServiceAbstractClass';
-import axios, { CancelTokenSource } from 'axios';
+import { httpGet } from '../../../shared/httpClient';
 import { formatDateTime } from '../../../shared/utils';
 import { getXuanGuBaoIvankaToken } from '../../../shared/xgbAuth';
+import Log from '../../../shared/log';
 
 type XuanGuBaoMessage = {
   title: string;
@@ -17,7 +18,7 @@ const NEWS_FLASH_URL = 'https://baoer-api.xuangubao.com.cn/api/v6/message/newsfl
 const POLL_INTERVAL = 10_000;
 
 export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass {
-  private request: CancelTokenSource | undefined;
+  private request: AbortController | undefined;
   private readonly seen = new Set<number>();
   private failures = 0;
   isStop: boolean = false;
@@ -27,13 +28,13 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
   next_cursor: string = '';
   constructor(readonly daemon: FlashNewsDaemon) {
     super(daemon);
-    console.log('初始化 选股宝快讯 服务');
+    Log.info('初始化 选股宝快讯 服务');
     this.polling();
   }
   async polling() {
     if (this.isStop) return;
     let nextDelay = POLL_INTERVAL;
-    let request: CancelTokenSource | undefined;
+    let request: AbortController | undefined;
     try {
       const ivankaToken = await getXuanGuBaoIvankaToken();
       if (this.isStop) return;
@@ -49,9 +50,12 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
         headers['x-ivanka-token'] = ivankaToken;
       }
 
-      request = axios.CancelToken.source();
+      request = new AbortController();
       this.request = request;
-      const res = await axios.get(NEWS_FLASH_URL, {
+      // 快讯轮询：失败由外层退避重试，httpClient 不自动重试。
+      const res = await httpGet(NEWS_FLASH_URL, {
+        provider: 'xuangubao',
+        retry: false,
         params: {
           limit: 40,
           subj_ids: this.subjectIds.join(','),
@@ -60,7 +64,7 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
         },
         headers,
         timeout: 10000,
-        cancelToken: request.token,
+        signal: request.signal,
       });
       if (this.isStop) return;
       const { data } = res;
@@ -85,7 +89,7 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
       this.next_cursor = typeof data.data.next_cursor === 'string' ? data.data.next_cursor : '';
       this.failures = 0;
     } catch (err) {
-      if (!this.isStop) console.warn('选股宝快讯获取失败', err instanceof Error ? err.message : '未知错误');
+      if (!this.isStop) Log.warn('选股宝快讯获取失败', err instanceof Error ? err.message : '未知错误');
       this.failures = Math.min(this.failures + 1, 5);
       nextDelay = Math.min(POLL_INTERVAL * 2 ** this.failures, 300_000);
     } finally {
@@ -117,11 +121,11 @@ export default class XuanGuBaoFlushService extends NewsFlushServiceAbstractClass
     );
   }
   destroy(): void {
-    console.log('销毁 选股宝快讯 服务');
+    Log.info('销毁 选股宝快讯 服务');
     this.isStop = true;
     this.pollingTimer && clearTimeout(this.pollingTimer);
     this.pollingTimer = undefined;
-    this.request?.cancel();
+    this.request?.abort();
     this.request = undefined;
   }
 }

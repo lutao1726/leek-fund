@@ -4,8 +4,10 @@
  *-------------------------------------------------------------*/
 
 import { window, workspace } from 'vscode';
-import { uniq, events } from './utils';
+import { uniq } from './utils';
+import { events } from './events';
 import { compact, flattenDeep } from 'lodash';
+import Log from './log';
 
 export class BaseConfig {
   /**
@@ -24,13 +26,19 @@ export class BaseConfig {
     return (configInspect?.globalValue as string[]) ?? config.get(key, defaultValue);
   }
 
+  /**
+   * 读取插件配置（`leek-fund.*`）。
+   * 插件配置在 package.json 中声明为 `scope: application`（仅用户级），因此
+   * 用户全局值优先，未设置时回退到 VS Code 的默认值/有效值。
+   * 新增配置统一走本方法，不要直接 workspace.getConfiguration().get()。
+   */
   static getConfig(key: string, defaultValue?: any): any {
     const config = this.getGlobalConfig();
     return config.inspect(key)?.globalValue ?? config.get(key, defaultValue);
   }
 
   static setConfig(cfgKey: string, cfgValue: Array<any> | string | number | Object) {
-    events.emit('updateConfig:' + cfgKey, cfgValue);
+    events.emitConfig(cfgKey, cfgValue);
     const config = this.getGlobalConfig();
     return config.update(cfgKey, cfgValue, true);
   }
@@ -40,7 +48,7 @@ export class BaseConfig {
     // 优先使用全局配置值
     const origin = this.getGlobalConfigArray(cfgKey);
     let newCodes = uniq(compact(origin.concat(codes)));
-    console.log(`🚀 ~ BaseConfig ~ updateConfig ~ ${cfgKey}:`, newCodes);
+    Log.info(`🚀 ~ BaseConfig ~ updateConfig ~ ${cfgKey}:`, newCodes);
     await config.update(cfgKey, newCodes, true);
     return newCodes;
   }
